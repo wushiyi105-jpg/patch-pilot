@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "patch-pilot"
-version = "0.1.0"
+version = "0.1.1"
 description = "A local workbench for turning a small-repository test failure into a reviewed patch."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
-authors = [{name = "罗之之", email = "15071889700@163.com"}]
+authors = [{name = "罗之之"}]
 dependencies = [
   "fastapi>=0.115,<1",
   "uvicorn>=0.30,<1",

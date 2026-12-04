@@ -20,8 +20,9 @@
 The repair bench is the product's home. It has four bands:
 
 1. **Case strip.** Oversized case number, title, workspace state, current test state, and the primary
-   action. The primary action follows the state: `Run isolated tests` when no result exists, `Retry tests`
-   after a red result, `Review patch` when a draft exists, `Export record` when verification is green.
+   action. The primary action follows the state: `Run tests in copied workspace` when no result exists,
+   `Retry tests` after a red result, `Review patch` when a draft exists, `Export record` when verification
+   is green.
 2. **Two work surfaces.** Left: the fixed command, last run time, and a scrollable test log with red/green
    lines. Right: the current `git diff --no-color`, patch draft, or verification summary. The two panes
    share a baseline so the user can compare line numbers without changing pages.

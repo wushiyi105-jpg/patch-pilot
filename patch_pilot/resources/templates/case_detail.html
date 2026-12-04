@@ -12,7 +12,7 @@
   </div>
   <div class="case-actions">
     <span class="badge {{ case.status|status_class }}">{{ case.status|status_label }}</span>
-    <form method="post" action="/app/cases/{{ case.id }}/run"><button class="button secondary" type="submit">Run isolated tests</button></form>
+    <form method="post" action="/app/cases/{{ case.id }}/run"><button class="button secondary" type="submit">Run tests in copied workspace</button></form>
     <a class="button primary" href="/app/cases/{{ case.id }}/assistant">Generate patch</a>
   </div>
 </section>
@@ -38,7 +38,7 @@
       <div><span class="pane-index">02</span><h2 id="diff-title">Working-tree diff</h2></div>
       <span class="muted">git diff --no-color</span>
     </div>
-    <div class="pane-note">Applied changes stay uncommitted so the diff is inspectable.</div>
+    <div class="pane-note">Applied changes stay uncommitted so the diff is inspectable. Tests run as your local user in the copied folder; this is not an OS sandbox.</div>
     <pre class="code diff">{{ diff }}</pre>
   </section>
 </div>
@@ -98,6 +98,7 @@
     {% endfor %}
   </div>
   <a class="text-link" href="/app/cases/{{ case.id }}/export?format=markdown">Export Markdown record →</a>
+  <a class="text-link" href="/app/cases/{{ case.id }}/export?format=json">Export JSON record →</a>
 </section>
 
 <details class="context-drawer">

@@ -12,6 +12,7 @@ from alembic.config import Config
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Connection, Engine
 
+from patch_pilot.domain.rules import now_iso
 from patch_pilot.paths import MIGRATIONS_DIR
 
 DEFAULT_SETTINGS = {
@@ -58,7 +59,7 @@ class Store:
 
     def create_case(self, fields: dict[str, Any]) -> dict[str, Any]:
         columns = [
-            "id", "title", "source_kind", "source_ref", "workspace", "status",
+            "id", "title", "source_kind", "source_ref", "workspace", "status", "baseline_status",
             "initial_log", "last_log", "patch_text", "created_at", "updated_at",
         ]
         with self._connection() as connection:
@@ -113,6 +114,29 @@ class Store:
         with self._connection() as connection:
             row = connection.execute(text("SELECT * FROM attempts WHERE id=:id"), {"id": attempt_id}).fetchone()
         return dict(row._mapping) if row else None
+
+    def add_attempt_and_update_case(
+        self,
+        attempt_fields: dict[str, Any],
+        case_id: str,
+        case_values: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Commit the attempt row and case projection in one transaction."""
+        columns = ["id", "case_id", "status", "patch_text", "log", "created_at", "applied_at"]
+        allowed = {"title", "status", "last_log", "patch_text", "updated_at"}
+        fields = {key: value for key, value in case_values.items() if key in allowed}
+        assignments = ", ".join(f"{key}=:{key}" for key in fields)
+        with self._connection() as connection:
+            connection.execute(
+                text(f"INSERT INTO attempts({','.join(columns)}) VALUES({','.join(':' + c for c in columns)})"),
+                {column: attempt_fields.get(column) for column in columns},
+            )
+            if fields:
+                connection.execute(
+                    text(f"UPDATE cases SET {assignments} WHERE id=:case_id"),
+                    {**fields, "case_id": case_id},
+                )
+        return self.get_attempt(attempt_fields["id"]) or {}
 
     def list_attempts(self, case_id: str, limit: int = 12) -> list[dict[str, Any]]:
         with self._connection() as connection:
@@ -205,7 +229,7 @@ class Store:
             "id", "case_id", "status", "config_version", "config_fingerprint", "scope_json",
             "result_json", "checkpoint_json", "budget_calls", "calls_used", "attempts",
             "max_attempts", "lease_owner", "lease_expires", "cancel_requested", "error",
-            "created_at", "updated_at",
+            "continued_from", "created_at", "updated_at",
         ]
         with self._connection() as connection:
             connection.execute(
@@ -216,11 +240,13 @@ class Store:
         return self.get_task(fields["id"]) or {}
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
+        self.recover_stale_tasks(now_iso())
         with self._connection() as connection:
             row = connection.execute(text("SELECT * FROM assistant_tasks WHERE id=:id"), {"id": task_id}).fetchone()
         return self._task(row)
 
     def list_tasks(self, case_id: str, limit: int = 6) -> list[dict[str, Any]]:
+        self.recover_stale_tasks(now_iso())
         with self._connection() as connection:
             rows = connection.execute(
                 text("SELECT * FROM assistant_tasks WHERE case_id=:case_id ORDER BY created_at DESC LIMIT :limit"),
@@ -229,6 +255,7 @@ class Store:
         return [self._task(row) or {} for row in rows]
 
     def active_task(self, case_id: str) -> dict[str, Any] | None:
+        self.recover_stale_tasks(now_iso())
         with self._connection() as connection:
             row = connection.execute(
                 text(
@@ -239,6 +266,20 @@ class Store:
                 {"case_id": case_id},
             ).fetchone()
         return self._task(row)
+
+    def recover_stale_tasks(self, now: str) -> int:
+        """Stop workers whose lease expired. The old row is kept; it is never silently resumed."""
+        with self._connection() as connection:
+            result = connection.execute(
+                text(
+                    "UPDATE assistant_tasks SET status='interrupted', "
+                    "error='Worker lease expired; task stopped. Start a new preview; this is not a resume.', "
+                    "lease_owner=NULL, lease_expires=NULL, updated_at=:now "
+                    "WHERE status='running' AND (lease_expires IS NULL OR lease_expires <= :now)"
+                ),
+                {"now": now},
+            )
+        return result.rowcount
 
     def confirm_task(self, task_id: str, version: int, fingerprint: str, now: str) -> bool:
         with self._connection() as connection:
@@ -258,7 +299,7 @@ class Store:
                 text(
                     "UPDATE assistant_tasks SET status='running', attempts=attempts+1, "
                     "lease_owner=:owner, lease_expires=:lease_until, updated_at=:now "
-                    "WHERE id=:id AND status IN ('queued','interrupted') AND attempts < max_attempts "
+                    "WHERE id=:id AND status='queued' AND attempts < max_attempts "
                     "AND (lease_expires IS NULL OR lease_expires <= :now)"
                 ),
                 {"owner": owner, "lease_until": lease_until, "now": now, "id": task_id},
@@ -298,26 +339,60 @@ class Store:
     def finish_task(
         self,
         task_id: str,
+        owner: str,
         status: str,
         *,
         result: dict[str, Any] | None,
         error: str | None,
         now: str,
-    ) -> None:
+    ) -> bool:
+        """Write one terminal state only while this worker still owns a live lease.
+
+        A stale worker cannot clear a newer owner's lease or overwrite its result. Repeating
+        the exact same terminal write is treated as idempotent and returns True.
+        """
+        allowed = {"succeeded", "partial", "failed", "cancelled", "interrupted"}
+        if status not in allowed:
+            raise ValueError(f"Unsupported terminal status: {status}")
+        result_json = json.dumps(result, ensure_ascii=False) if result is not None else None
+        if status == "cancelled":
+            guard = (
+                "status='running' AND lease_owner=:owner AND cancel_requested=1 "
+                "AND lease_expires IS NOT NULL AND lease_expires > :now"
+            )
+        else:
+            guard = (
+                "status='running' AND lease_owner=:owner AND cancel_requested=0 "
+                "AND lease_expires IS NOT NULL AND lease_expires > :now"
+            )
         with self._connection() as connection:
-            connection.execute(
+            update = connection.execute(
                 text(
                     "UPDATE assistant_tasks SET status=:status, result_json=:result, error=:error, "
-                    "lease_owner=NULL, lease_expires=NULL, updated_at=:now WHERE id=:id"
+                    f"lease_owner=NULL, lease_expires=NULL, updated_at=:now WHERE id=:id AND {guard}"
                 ),
                 {
                     "status": status,
-                    "result": json.dumps(result, ensure_ascii=False) if result is not None else None,
+                    "result": result_json,
                     "error": error,
                     "now": now,
                     "id": task_id,
+                    "owner": owner,
                 },
             )
+            if update.rowcount == 1:
+                return True
+            row = connection.execute(
+                text("SELECT status, result_json, error FROM assistant_tasks WHERE id=:id"),
+                {"id": task_id},
+            ).fetchone()
+        if row is None:
+            return False
+        return (
+            str(row._mapping["status"]) == status
+            and row._mapping["result_json"] == result_json
+            and row._mapping["error"] == error
+        )
 
     def cancel_task(self, task_id: str, now: str) -> bool:
         with self._connection() as connection:

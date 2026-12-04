@@ -31,6 +31,8 @@
 <div class="notice warn"><strong>Partial result.</strong> The model produced a judgement or explanation but no usable patch. The case is still red; edit the diff manually or run a new task.</div>
 {% elif task.status == 'cancelled' %}
 <div class="notice muted"><strong>Task cancelled.</strong> Any completed tool observations remain below. No patch was applied.</div>
+{% elif task.status == 'interrupted' %}
+<div class="notice warn"><strong>Task interrupted.</strong> Its worker lease expired, so this row was stopped rather than resumed. The checkpoint and calls used are kept. {% if case %}<a href="/app/cases/{{ case.id }}/assistant?continued_from={{ task.id }}">Start a new linked preview</a>.{% endif %}</div>
 {% elif task.status == 'failed' %}
 <div class="notice bad"><strong>Task failed.</strong> {{ task.error or "The model did not return a usable result." }}</div>
 {% endif %}
@@ -73,6 +75,8 @@
     <p>{{ task.result.patch_check.detail }}</p>
   </div>
   <form method="post" action="/app/cases/{{ task.case_id }}/apply" class="patch-form">
+    <input type="hidden" name="base_revision" value="{{ task.result.base_revision }}">
+    <input type="hidden" name="patch_hash" value="{{ task.result.patch_hash }}">
     <label class="field"><span>Unified diff</span><textarea name="patch" rows="16" spellcheck="false">{{ task.result.patch }}</textarea></label>
     <div class="form-actions"><button class="button primary" type="submit">Check and apply this patch</button></div>
   </form>

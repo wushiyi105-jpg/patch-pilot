@@ -1,12 +1,13 @@
 # Patch Pilot — product brief
 
-Version 0.1.0 · 2026-12-04
+Version 0.1.1 · 2026-12-05
 
 ## One-sentence boundary
 
 For a developer with a small Python repository and one failing test, Patch Pilot turns the failure log
-into a patch draft, an explicit evidence trail, and an isolated verification record — without giving a
-model a shell or applying an unreviewed change.
+into a patch draft, an explicit evidence trail, and a copied-workspace verification record — without
+giving a model a shell or applying an unreviewed change. The copied folder is not an OS sandbox; tests run
+as the local user.
 
 ## Core user and moment
 
@@ -28,7 +29,7 @@ model destination before any model request. A model-generated patch is never app
 Result: a reviewable `patch.diff`, a status for the check/apply/verify steps, and an exportable repair
 record. The case remains in the local workbench for a return visit.
 
-Out of scope in 0.1.0: remote repositories, arbitrary commands, package installation, multi-user sharing,
+Out of scope in 0.1.1: remote repositories, arbitrary commands, package installation, multi-user sharing,
 automatic commits, automatic pull requests, and execution of untrusted target code outside the managed
 workspace.
 

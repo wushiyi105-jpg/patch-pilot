@@ -6,13 +6,15 @@ Patch Pilot is a local workbench for one narrow job: take a small Python reposit
 turn the failure into a reviewable unified diff, apply that diff to a throwaway copy, and keep the
 verification log beside the patch.
 
-Version 0.1.0 is a release candidate with green remote CI on the last code commit; real model quality and
+Version 0.1.1 is a review candidate with remote CI on the last code commit; real model quality and
 real-user retention are not verified. See [build status](docs/BUILD_STATUS.md) and
 [delivery record](docs/DELIVERY.md).
 
 It is not a general autonomous coding agent. It does not clone arbitrary repositories, execute an
 arbitrary shell command, or send a patch anywhere. A case is a copied workspace under the product's own
 private data directory. Verification runs one fixed command, `python -m pytest -q`, with a timeout.
+The copied folder prevents edits to the source folder, but it is **not an OS sandbox**: tests run as the
+current local user and can read outside the copied folder or use the network. Run only code you trust.
 
 ## What the first version does
 
@@ -39,25 +41,28 @@ workbench has a real failure log on first use. The model key is optional until y
 
 - Local, single-user workbench. There is no account server, team sharing, or remote execution.
 - The import form accepts a local folder only after the user confirms it; only text-like files are copied.
-- Verification runs in the copied workspace, not in the source folder. The source folder is never modified.
-- No network tools are registered for the model. The model can read and search files in the copied
-  workspace and propose a diff, but it cannot run commands, install packages, or apply its own patch.
-- A user-configured model endpoint is the only outbound business request. The key is encrypted at rest
-  and never rendered back in full.
+- Verification runs in the copied workspace, not in the source folder. The source folder is never modified
+  by the copy/apply/reset path. The test process is still a normal local subprocess, not an OS sandbox.
+- No network tools are registered for the model. The model can read and search only the confirmed files
+  and propose a diff, but it cannot run commands, install packages, or apply its own patch.
+- A user-configured model endpoint is the only outbound business request. Redirects are refused so a
+  bearer key is not replayed to an unconfirmed host; the key is encrypted at rest and never rendered back
+  in full.
 
 ## Development
 
 Python 3.10+ is supported. The CI matrix covers 3.10 and 3.12, an empty-database Alembic migration, a
-wheel installed outside the source tree, HTTP health checks, and a simulated model task with no third-party
-request.
+wheel installed outside the source tree, HTTP health checks, a synthetic model reached through the
+production HTTP adapter, and a real Chromium red-to-green flow.
 
 ```bash
 uv sync --locked --extra dev
 uv run pytest
 ```
 
-Real model quality is not verified by CI. CI uses a deterministic fake model to test the protocol,
-evidence validation, tool feedback branch, patch storage, and failure recovery.
+Real model quality is not verified by CI. CI uses a local synthetic HTTP endpoint, not a third-party
+model and not an in-process fake branch, to test protocol validation, scoped tools, evidence, patch
+storage, the patch gate, and reset/export consistency.
 
 ## Documents
 

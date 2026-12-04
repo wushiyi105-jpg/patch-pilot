@@ -20,11 +20,14 @@ from patch_pilot.domain.errors import (
     ValidationError,
 )
 from patch_pilot.domain.rules import (
+    MAX_FILE_BYTES,
     MAX_READ_BYTES,
     check_evidence,
     config_fingerprint,
     host_of,
+    normalize_rel,
     now_iso,
+    patch_sha256,
     read_text_file,
     resolve_under,
     truncate,
@@ -48,12 +51,16 @@ Return only one JSON object with this shape:
   "needs_review": false
 }
 Rules:
-- Use only files inside the case workspace. Never invent an evidence quote.
+- Use only files inside the confirmed scope. Never invent an evidence quote.
+- Quote only text that was actually provided in this conversation.
 - A tool request is optional. Use one only when it will change your next decision.
 - The patch must begin with diff --git, be minimal, and not touch tests unless the failure is in a test.
 - Do not run commands, install packages, claim the patch was applied, or invent test results.
 - If evidence is insufficient, return an empty patch and needs_review true.
 """
+
+MAX_TOOL_OBSERVATION_CHARS = 6_000
+MAX_SEARCH_MATCHES = 40
 
 TOOL_SCHEMA = {
     "read_file": {"path": "relative path", "start": "optional 1-based line", "end": "optional line"},
@@ -83,14 +90,16 @@ class AssistantService:
         self.start_workers = start_workers
 
     # Preview ---------------------------------------------------------------
-    def preview(self, case_id: str, goal: str, files: list[str]) -> dict[str, Any]:
+    def preview(
+        self, case_id: str, goal: str, files: list[str], *, continued_from: str = ""
+    ) -> dict[str, Any]:
         case = self.store.get_case(case_id)
         if not case:
             raise NotFound("Case not found")
         config = self.store.get_ai_config(with_secret=True)
         if not config:
             raise ValidationError("Model access is not configured")
-        selected = [value.strip() for value in files if value.strip()][:4]
+        selected = list(dict.fromkeys(normalize_rel(value) for value in files if value.strip()))[:4]
         if not selected:
             available = self.cases_text_files(case_id)
             selected = ([value for value in available if value.endswith(".py")] or available)[:4]
@@ -109,23 +118,29 @@ class AssistantService:
             total += len(text)
             if total >= 12_000:
                 break
+        if not excerpts:
+            raise ValidationError("The selected files produced no sendable excerpt")
         fingerprint = config_fingerprint(
             config["base_url"], config["model"], config["key_last4"], int(config["version"])
         )
+        revision = self.cases.workspace_revision(case_id)
         scope = {
             "case_id": case_id,
             "goal": goal.strip()[:500] or "Make the red test green with the smallest safe change.",
             "files": list(excerpts),
             "file_hashes": hashes,
             "excerpts": excerpts,
+            "workspace_revision": revision,
             "log": truncate(case["last_log"], 8_000),
             "destination": {
                 "host": host_of(config["base_url"]),
                 "model": config["model"],
                 "protocol": "OpenAI-compatible chat/completions",
             },
-            "sent_fields": ["case title", "test failure log", "selected file excerpts", "repair goal"],
+            "sent_fields": ["case id", "test failure log", "selected file excerpts", "repair goal"],
         }
+        if continued_from:
+            scope["continued_from"] = continued_from[:80]
         now = now_iso()
         task = self.store.create_task(
             {
@@ -145,6 +160,7 @@ class AssistantService:
                 "lease_expires": None,
                 "cancel_requested": 0,
                 "error": None,
+                "continued_from": continued_from[:80] or None,
                 "created_at": now,
                 "updated_at": now,
             }
@@ -166,6 +182,7 @@ class AssistantService:
         fingerprint = config_fingerprint(
             config["base_url"], config["model"], config["key_last4"], int(config["version"])
         )
+        self._check_workspace(task["case_id"], task["scope"])
         if not self.store.confirm_task(task_id, int(config["version"]), fingerprint, now_iso()):
             raise Conflict("Task is not awaiting confirmation, or the model configuration changed")
         if self.start_workers:
@@ -198,16 +215,24 @@ class AssistantService:
             final: dict[str, Any] | None = None
             for step in range(4):
                 if self.store.is_cancelled(task_id):
-                    self.store.finish_task(task_id, "cancelled", result=None, error="Cancelled by the user", now=now_iso())
+                    self.store.finish_task(
+                        task_id, owner, "cancelled", result=None, error="Cancelled by the user", now=now_iso()
+                    )
                     return
+                self._check_workspace(task["case_id"], scope)
                 config = self._current_config(task)
                 if not self.store.reserve_call(task_id, owner, now_iso(), _future()):
                     break
                 raw = self.model.complete(config["base_url"], self._key(config), config["model"], messages)
+                if self.store.is_cancelled(task_id):
+                    self.store.finish_task(
+                        task_id, owner, "cancelled", result=None, error="Cancelled by the user", now=now_iso()
+                    )
+                    return
                 data = self._parse(raw)
                 request = data.get("tool_request")
                 if request:
-                    observation = self._execute_tool(task["case_id"], request)
+                    observation = self._execute_tool(task["case_id"], request, scope)
                     trace.append(
                         {
                             "step": step + 1,
@@ -223,12 +248,13 @@ class AssistantService:
                             "content": "TOOL_OBSERVATION\n" + observation + "\nContinue with the JSON contract.",
                         }
                     )
-                    self.store.save_checkpoint(
+                    if not self.store.save_checkpoint(
                         task_id,
                         owner,
                         {"trace": trace, "last_action": data.get("next_action", "")},
                         now_iso(),
-                    )
+                    ):
+                        return
                     final = data
                     continue
                 trace.append(
@@ -243,22 +269,29 @@ class AssistantService:
                 break
             if final is None:
                 self.store.finish_task(
-                    task_id, "partial", result={"tool_trace": trace, "needs_review": True},
-                    error="The task ended without a usable response", now=now_iso(),
+                    task_id,
+                    owner,
+                    "partial",
+                    result={"tool_trace": trace, "needs_review": True},
+                    error="The task ended without a usable response",
+                    now=now_iso(),
                 )
                 return
-            result, status = self._finalize(task["case_id"], final, trace)
+            self._check_workspace(task["case_id"], scope)
+            result, status = self._finalize(task["case_id"], final, trace, scope)
             if self.store.is_cancelled(task_id):
                 status = "cancelled"
-            self.store.finish_task(task_id, status, result=result, error=result.get("error"), now=now_iso())
+            self.store.finish_task(task_id, owner, status, result=result, error=result.get("error"), now=now_iso())
         except ConfigurationChanged as exc:
-            self.store.finish_task(task_id, "failed", result=None, error=str(exc), now=now_iso())
+            self.store.finish_task(task_id, owner, "failed", result=None, error=str(exc), now=now_iso())
         except ModelFailure as exc:
-            self.store.finish_task(task_id, "failed", result=None, error=str(exc), now=now_iso())
+            self.store.finish_task(task_id, owner, "failed", result=None, error=str(exc), now=now_iso())
         except (ValidationError, Conflict, NotFound) as exc:
-            self.store.finish_task(task_id, "failed", result=None, error=str(exc), now=now_iso())
+            self.store.finish_task(task_id, owner, "failed", result=None, error=str(exc), now=now_iso())
         except Exception as exc:  # defensive: a local task must never leave a running row behind
-            self.store.finish_task(task_id, "failed", result=None, error=f"Task failed: {exc}", now=now_iso())
+            self.store.finish_task(
+                task_id, owner, "failed", result=None, error=f"Task failed: {exc}", now=now_iso()
+            )
 
     def run_sync(self, task_id: str) -> dict[str, Any]:
         self.run_task(task_id)
@@ -287,13 +320,17 @@ class AssistantService:
             actual = hashlib.sha256(text.encode("utf-8")).hexdigest()
             if actual != expected:
                 raise Conflict("A selected file changed after preview; start a new preview")
+        expected_revision = scope.get("workspace_revision")
+        if expected_revision and self.cases.workspace_revision(case_id) != expected_revision:
+            raise Conflict("The workspace changed after preview; start a new preview")
 
     def _initial_messages(self, scope: dict[str, Any]) -> list[dict]:
         blocks = [
             f"Case: {scope['case_id']}",
             f"Goal: {scope['goal']}",
             f"Failure log:\n{scope['log']}",
-            "Selected files:",
+            "Confirmed files (only these are in scope): " + ", ".join(scope.get("files", [])),
+            "Selected excerpts:",
         ]
         for relative, text in scope.get("excerpts", {}).items():
             blocks.append(f"--- {relative} ---\n{text}")
@@ -316,7 +353,8 @@ class AssistantService:
             raise ModelFailure("Model output must be one JSON object", category="json")
         return data
 
-    def _execute_tool(self, case_id: str, request: Any) -> str:
+    def _execute_tool(self, case_id: str, request: Any, scope: dict[str, Any]) -> str:
+        self._check_workspace(case_id, scope)
         workspace = self.cases.workspace(case_id)
         if not isinstance(request, dict) or not isinstance(request.get("name"), str):
             return "TOOL_ERROR: tool request must contain a name"
@@ -324,39 +362,45 @@ class AssistantService:
         arguments = request.get("arguments") or {}
         if not isinstance(arguments, dict):
             return "TOOL_ERROR: arguments must be an object"
+        allowed = set(scope.get("files", []))
+        if not allowed:
+            return "TOOL_ERROR: the confirmed scope is empty"
         try:
             if name == "list_files":
-                from patch_pilot.domain.rules import list_text_files
-
-                return json.dumps(list_text_files(workspace)[:200])
+                return json.dumps(sorted(allowed))
             if name == "read_file":
                 relative = str(arguments.get("path", ""))
+                if relative not in allowed:
+                    return "TOOL_ERROR: path is outside the confirmed scope"
                 start = max(1, int(arguments.get("start", 1)))
                 end = min(start + 79, int(arguments.get("end", start + 79)))
-                text = read_text_file(workspace, relative, limit=200_000)
+                text = read_text_file(workspace, relative, limit=MAX_FILE_BYTES)
                 lines = text.splitlines()
+                self._check_workspace(case_id, scope)
                 return "\n".join(f"{number}: {lines[number - 1]}" for number in range(start, min(end, len(lines)) + 1))
             if name == "search_text":
                 query = str(arguments.get("query", "")).strip()
                 if not query or len(query) > 120:
                     return "TOOL_ERROR: query must be 1-120 characters"
-                root = workspace
-                if arguments.get("path"):
-                    root = resolve_under(workspace, str(arguments["path"]))
+                selected = [str(arguments["path"])] if arguments.get("path") else sorted(allowed)
+                if any(relative not in allowed for relative in selected):
+                    return "TOOL_ERROR: search path is outside the confirmed scope"
                 matches: list[str] = []
-                for path in sorted(root.rglob("*.py")):
-                    if ".git" in path.parts:
+                for relative in selected:
+                    path = resolve_under(workspace, relative)
+                    self._check_workspace(case_id, scope)
+                    if path.is_symlink() or not path.is_file():
                         continue
                     try:
-                        lines = path.read_text(encoding="utf-8").splitlines()
-                    except (OSError, UnicodeDecodeError):
+                        lines = read_text_file(workspace, relative, limit=MAX_FILE_BYTES).splitlines()
+                    except ValidationError:
                         continue
                     for number, line in enumerate(lines, 1):
                         if query.lower() in line.lower():
-                            matches.append(f"{path.relative_to(workspace).as_posix()}:{number}: {line.strip()}")
-                            if len(matches) >= 40:
-                                return "\n".join(matches)
-                return "\n".join(matches) if matches else "No matches"
+                            matches.append(f"{relative}:{number}: {line.strip()}")
+                            if len(matches) >= MAX_SEARCH_MATCHES:
+                                return truncate("\n".join(matches), MAX_TOOL_OBSERVATION_CHARS)
+                return truncate("\n".join(matches) if matches else "No matches", MAX_TOOL_OBSERVATION_CHARS)
         except (ValidationError, ValueError, OSError) as exc:
             message = str(exc)
             if "File not found" in message:
@@ -365,11 +409,18 @@ class AssistantService:
         return f"TOOL_ERROR: tool {name} is not registered"
 
     def _finalize(
-        self, case_id: str, data: dict[str, Any], trace: list[dict[str, Any]]
+        self, case_id: str, data: dict[str, Any], trace: list[dict[str, Any]], scope: dict[str, Any]
     ) -> tuple[dict[str, Any], str]:
         judgment = data.get("judgment") if isinstance(data.get("judgment"), dict) else {}
         evidence = judgment.get("evidence") if isinstance(judgment.get("evidence"), list) else []
-        checked, problems = check_evidence(self.cases.workspace(case_id), evidence)
+        checked, problems = check_evidence(
+            self.cases.workspace(case_id),
+            evidence,
+            allowed_paths=scope.get("files", []),
+            provided_excerpts=scope.get("excerpts", {}),
+        )
+        if not evidence:
+            problems.append("No evidence lines were provided")
         try:
             confidence = max(0.0, min(1.0, float(judgment.get("confidence", 0))))
         except (TypeError, ValueError):
@@ -387,7 +438,9 @@ class AssistantService:
         if patch.strip():
             try:
                 validate_patch(patch)
-                ok, detail = self.cases.check_patch(case_id, patch)
+                ok, detail = self.cases.check_patch(
+                    case_id, patch, expected_revision=scope.get("workspace_revision")
+                )
                 patch_check = {"ok": ok, "detail": truncate(detail, 1_500)}
                 if not ok:
                     problems.append("git apply --check failed")
@@ -400,6 +453,8 @@ class AssistantService:
             "explanation": explanation,
             "patch": patch,
             "patch_check": patch_check,
+            "patch_hash": patch_sha256(patch) if patch.strip() else "",
+            "base_revision": scope.get("workspace_revision", ""),
             "tool_trace": trace,
             "needs_review": needs_review,
             "confidence": confidence,

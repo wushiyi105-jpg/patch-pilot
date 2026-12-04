@@ -33,6 +33,7 @@ STATUS_LABELS = {
     "partial": "Partial result",
     "failed": "Failed",
     "cancelled": "Cancelled",
+    "interrupted": "Interrupted",
     "check_failed": "Patch check failed",
     "apply_failed": "Apply failed",
 }
@@ -61,6 +62,7 @@ def _status_class(value: str | None) -> str:
         "queued": "live",
         "awaiting_confirmation": "warn",
         "cancelled": "muted",
+        "interrupted": "warn",
     }.get(value or "", "muted")
 
 
@@ -82,7 +84,7 @@ def create_app(
         model_client = FakeModelClient() if os.environ.get("PATCH_PILOT_MOCK_MODEL") == "1" else OpenAICompatibleClient()
     assistant = AssistantService(store, cases, secrets, model_client, start_workers=start_workers)
 
-    app = FastAPI(title="Patch Pilot", version="0.1.0")
+    app = FastAPI(title="Patch Pilot", version="0.1.1")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["status_label"] = _status_label
@@ -116,7 +118,7 @@ def create_app(
 
     @app.get("/health")
     def health() -> JSONResponse:
-        return JSONResponse({"status": "ok", "cases": store.stats()["cases"], "version": "0.1.0"})
+        return JSONResponse({"status": "ok", "cases": store.stats()["cases"], "version": "0.1.1"})
 
     @app.get("/", response_class=HTMLResponse)
     def landing(request: Request):
@@ -180,8 +182,15 @@ def create_app(
     async def apply_patch(request: Request, case_id: str):
         form = await request.form()
         patch_text = str(form.get("patch", ""))
+        base_revision = str(form.get("base_revision", "")).strip() or None
+        patch_hash = str(form.get("patch_hash", "")).strip() or None
         try:
-            attempt = cases.apply_patch(case_id, patch_text)
+            attempt = cases.apply_patch(
+                case_id,
+                patch_text,
+                expected_revision=base_revision,
+                expected_patch_hash=patch_hash,
+            )
         except PatchPilotError as exc:
             return RedirectResponse(f"/app/cases/{case_id}?error={str(exc)}", status_code=303)
         return RedirectResponse(f"/app/cases/{case_id}?attempt={attempt['id']}", status_code=303)
@@ -213,7 +222,7 @@ def create_app(
         )
 
     @app.get("/app/cases/{case_id}/assistant", response_class=HTMLResponse)
-    def assistant_page(request: Request, case_id: str):
+    def assistant_page(request: Request, case_id: str, continued_from: str = ""):
         case = store.get_case(case_id)
         if not case:
             return render(request, "not_found.html", status_code=404, message="Case not found")
@@ -225,6 +234,7 @@ def create_app(
             default_files=[file for file in list_text_files(cases.workspace(case_id)) if file.endswith(".py")][:4],
             tasks=store.list_tasks(case_id),
             active_task=store.active_task(case_id),
+            continued_from=continued_from[:80],
         )
 
     @app.post("/app/cases/{case_id}/assistant/preview")
@@ -232,8 +242,9 @@ def create_app(
         form = await request.form()
         goal = str(form.get("goal", ""))
         files = [str(item) for item in form.getlist("files")]
+        continued_from = str(form.get("continued_from", ""))
         try:
-            task = assistant.preview(case_id, goal, files)
+            task = assistant.preview(case_id, goal, files, continued_from=continued_from)
         except PatchPilotError as exc:
             return RedirectResponse(f"/app/cases/{case_id}/assistant?error={str(exc)}", status_code=303)
         return RedirectResponse(f"/app/tasks/{task['id']}", status_code=303)

@@ -12,9 +12,17 @@ from patch_pilot.domain.errors import ModelFailure
 MAX_RESPONSE = 2_000_000
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects so a bearer token cannot be replayed to an unconfirmed host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        return None
+
+
 class OpenAICompatibleClient:
     def __init__(self, timeout: int = 45) -> None:
         self.timeout = timeout
+        self.opener = urllib.request.build_opener(_NoRedirect())
 
     @staticmethod
     def endpoint(base_url: str) -> str:
@@ -37,11 +45,19 @@ class OpenAICompatibleClient:
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with self.opener.open(request, timeout=self.timeout) as response:
                 raw = response.read(MAX_RESPONSE + 1)
         except urllib.error.HTTPError as exc:
             detail = exc.read(600).decode("utf-8", "replace").strip()
-            category = "auth" if exc.code in (401, 403) else "rate_limit" if exc.code == 429 else "http"
+            category = (
+                "auth"
+                if exc.code in (401, 403)
+                else "rate_limit"
+                if exc.code == 429
+                else "redirect"
+                if 300 <= exc.code < 400
+                else "http"
+            )
             raise ModelFailure(f"Model endpoint returned HTTP {exc.code}: {detail or exc.reason}", category=category) from exc
         except urllib.error.URLError as exc:
             raise ModelFailure(f"Cannot reach the model endpoint: {exc.reason}", category="network") from exc

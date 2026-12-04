@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from patch_pilot.adapters.runner import PytestRunner, _build_env
+from patch_pilot.adapters.runner import PytestRunner, _build_env, _combine_output
+
+
+def test_combine_output_accepts_bytes_and_none_on_either_stream() -> None:
+    assert _combine_output(b"out", None) == "out"
+    assert _combine_output(None, b"err") == "err"
+    assert _combine_output("out", None) == "out"
 
 
 def test_build_env_keeps_windows_system_root_and_drops_secrets(tmp_path: Path, monkeypatch) -> None:
@@ -37,3 +43,15 @@ def test_runner_refuses_other_commands(tmp_path: Path) -> None:
         assert "fixed verification command" in str(exc)
     else:
         raise AssertionError("unsafe command was accepted")
+
+
+def test_runner_timeout_returns_error_and_stops_process(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_slow.py").write_text(
+        "import time\n\n\ndef test_slow():\n    time.sleep(5)\n", encoding="utf-8"
+    )
+    result = PytestRunner(timeout=1).run(str(repo), "python -m pytest -q")
+    assert result.status == "error"
+    assert result.exit_code == 124
+    assert "timed out" in result.log

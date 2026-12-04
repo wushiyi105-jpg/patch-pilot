@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import difflib
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from patch_pilot import __version__
 from patch_pilot.adapters.db import Store
 from patch_pilot.domain.errors import Conflict, NotFound, ValidationError
 from patch_pilot.domain.rules import (
@@ -18,6 +22,9 @@ from patch_pilot.domain.rules import (
     MAX_TEXT_FILES,
     TEXT_SUFFIXES,
     now_iso,
+    normalize_patch_text,
+    patch_sha256,
+    resolve_under,
     summarize_pytest,
     truncate,
     validate_patch,
@@ -25,6 +32,7 @@ from patch_pilot.domain.rules import (
 from patch_pilot.ports import RunnerPort
 
 FIXED_COMMAND = "python -m pytest -q"
+IGNORED_TREE_PARTS = {".git", "__pycache__", ".pytest_cache", ".ruff_cache"}
 SAMPLE_CART = '''"""Tiny cart fee rules used by the sample case."""
 
 
@@ -57,6 +65,40 @@ def _git(workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
         shell=False,
         timeout=30,
     )
+
+
+@contextmanager
+def _case_mutation_lock(case_dir: Path):
+    """Cross-process lock for patch, run, and reset on one case."""
+    case_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = case_dir / ".mutation.lock"
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.fstat(descriptor).st_size == 0:
+            os.write(descriptor, b"0")
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(descriptor, fcntl.LOCK_UN)
+        finally:
+            os.close(descriptor)
 
 
 def _init_repo(workspace: Path) -> None:
@@ -131,6 +173,26 @@ class CaseService:
             raise Conflict("Case workspace is outside the data directory") from exc
         return path
 
+    def _case_dir(self, case_id: str) -> Path:
+        return self.workspace(case_id).parent
+
+    def workspace_revision(self, case_id: str) -> str:
+        """Content digest for the whole copied workspace, including untracked files."""
+        workspace = self.workspace(case_id)
+        head = _git(workspace, "rev-parse", "HEAD").stdout.strip()
+        digest = hashlib.sha256()
+        digest.update(f"HEAD:{head}\n".encode("utf-8"))
+        for path in sorted(workspace.rglob("*")):
+            if not path.is_file() or path.is_symlink():
+                continue
+            relative = path.relative_to(workspace)
+            if any(part in IGNORED_TREE_PARTS for part in relative.parts):
+                continue
+            digest.update(relative.as_posix().encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+        return "sha256:" + digest.hexdigest()
+
     def create_sample(self, title: str = "Threshold bug in a shipping fee") -> dict[str, Any]:
         case_id = _id("case")
         workspace = self.data_dir / "cases" / case_id / "repo"
@@ -141,6 +203,7 @@ class CaseService:
         _init_repo(workspace)
         result = self.runner.run(str(workspace), FIXED_COMMAND)
         now = now_iso()
+        baseline_status = "verified" if result.status == "passed" else "red"
         return self.store.create_case(
             {
                 "id": case_id,
@@ -148,7 +211,8 @@ class CaseService:
                 "source_kind": "sample",
                 "source_ref": "built-in cart threshold",
                 "workspace": f"cases/{case_id}/repo",
-                "status": "verified" if result.status == "passed" else "red",
+                "status": baseline_status,
+                "baseline_status": baseline_status,
                 "initial_log": result.log,
                 "last_log": result.log,
                 "patch_text": "",
@@ -174,6 +238,7 @@ class CaseService:
             shutil.move(str(staging), str(final_workspace))
             result = self.runner.run(str(final_workspace), FIXED_COMMAND)
             now = now_iso()
+            baseline_status = "verified" if result.status == "passed" else "red"
             return self.store.create_case(
                 {
                     "id": case_id,
@@ -181,7 +246,8 @@ class CaseService:
                     "source_kind": "folder",
                     "source_ref": str(source),
                     "workspace": f"cases/{case_id}/repo",
-                    "status": "verified" if result.status == "passed" else "red",
+                    "status": baseline_status,
+                    "baseline_status": baseline_status,
                     "initial_log": result.log,
                     "last_log": result.log,
                     "patch_text": "",
@@ -195,80 +261,107 @@ class CaseService:
                 shutil.rmtree(staging_root, ignore_errors=True)
 
     def run(self, case_id: str) -> dict[str, Any]:
-        case = self.store.get_case(case_id)
-        if not case:
+        if not self.store.get_case(case_id):
             raise NotFound("Case not found")
-        result = self.runner.run(str(self.workspace(case_id)), FIXED_COMMAND)
-        status = "verified" if result.status == "passed" else "red"
-        self.store.update_case(case_id, status=status, last_log=result.log, updated_at=now_iso())
+        with _case_mutation_lock(self._case_dir(case_id)):
+            case = self.store.get_case(case_id)
+            if not case:
+                raise NotFound("Case not found")
+            result = self.runner.run(str(self.workspace(case_id)), FIXED_COMMAND)
+            status = "verified" if result.status == "passed" else "red"
+            self.store.update_case(case_id, status=status, last_log=result.log, updated_at=now_iso())
         return self.store.get_case(case_id) or {}
+
+    def _untracked_diff(self, workspace: Path) -> str:
+        listed = _git(workspace, "ls-files", "--others", "--exclude-standard")
+        if listed.returncode != 0:
+            return ""
+        chunks: list[str] = []
+        for relative in listed.stdout.splitlines():
+            if not relative.strip():
+                continue
+            path = resolve_under(workspace, relative)
+            if not path.is_file() or path.is_symlink() or path.suffix.lower() not in TEXT_SUFFIXES:
+                continue
+            try:
+                text = path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            body = "".join(
+                difflib.unified_diff(
+                    [],
+                    text.splitlines(keepends=True),
+                    fromfile="/dev/null",
+                    tofile=f"b/{relative}",
+                )
+            )
+            chunks.append(f"diff --git a/{relative} b/{relative}\nnew file mode 100644\n{body}")
+        return "\n".join(chunks)
 
     def diff(self, case_id: str) -> str:
         workspace = self.workspace(case_id)
         result = _git(workspace, "diff", "--no-color")
         if result.returncode != 0:
             return f"Could not read the diff: {result.stderr.strip()}"
-        return truncate(result.stdout or "(no working-tree changes)")
+        parts = [result.stdout.rstrip()]
+        extra = self._untracked_diff(workspace).strip()
+        if extra:
+            parts.append(extra)
+        content = "\n\n".join(part for part in parts if part)
+        return truncate(content or "(no working-tree changes)")
 
     def file_count(self, case_id: str) -> int:
         workspace = self.workspace(case_id)
         return sum(1 for path in workspace.rglob("*") if path.is_file() and ".git" not in path.parts)
 
-    def check_patch(self, case_id: str, patch_text: str) -> tuple[bool, str]:
+    def _patch_file(self, case_id: str, patch_text: str) -> Path:
+        normalized = normalize_patch_text(patch_text).strip() + "\n"
+        patch_hash = patch_sha256(patch_text)
+        directory = self._case_dir(case_id) / "patches"
+        directory.mkdir(parents=True, exist_ok=True)
+        target = directory / f"{patch_hash}.diff"
+        if target.exists():
+            if target.read_text(encoding="utf-8") != normalized:
+                raise Conflict("Patch hash collision; refusing to reuse a different patch file")
+            return target
+        temporary = directory / f".{patch_hash}.{uuid.uuid4().hex[:8]}.tmp"
+        temporary.write_text(normalized, encoding="utf-8")
+        os.replace(temporary, target)
+        return target
+
+    def _check_patch_locked(self, case_id: str, patch_text: str, expected_revision: str | None) -> tuple[bool, str]:
         validate_patch(patch_text)
+        if expected_revision and self.workspace_revision(case_id) != expected_revision:
+            raise Conflict("The workspace changed after the patch was prepared; preview again")
         workspace = self.workspace(case_id)
-        patch_file = self.data_dir / "cases" / case_id / "candidate.diff"
-        patch_file.write_text(patch_text.strip() + "\n", encoding="utf-8")
+        patch_file = self._patch_file(case_id, patch_text)
         result = _git(workspace, "apply", "--check", str(patch_file))
         detail = (result.stdout + result.stderr).strip() or "git apply --check passed"
         return result.returncode == 0, detail
 
-    def apply_patch(self, case_id: str, patch_text: str) -> dict[str, Any]:
-        case = self.store.get_case(case_id)
-        if not case:
-            raise NotFound("Case not found")
-        paths = validate_patch(patch_text)
-        workspace = self.workspace(case_id)
-        attempt_id = _id("attempt")
-        now = now_iso()
-        patch_file = self.data_dir / "cases" / case_id / "pending.diff"
-        patch_file.write_text(patch_text.strip() + "\n", encoding="utf-8")
-        check = _git(workspace, "apply", "--check", str(patch_file))
-        if check.returncode != 0:
-            log = f"$ git apply --check\n{check.stderr.strip()}\n\ncheck: failed"
-            attempt = self.store.add_attempt(
-                {
-                    "id": attempt_id,
-                    "case_id": case_id,
-                    "status": "check_failed",
-                    "patch_text": patch_text,
-                    "log": log,
-                    "created_at": now,
-                    "applied_at": None,
-                }
-            )
-            self.store.update_case(case_id, patch_text=patch_text, updated_at=now)
-            return attempt
-        applied = _git(workspace, "apply", str(patch_file))
-        if applied.returncode != 0:
-            log = f"$ git apply\n{applied.stderr.strip()}\n\napply: failed"
-            attempt = self.store.add_attempt(
-                {
-                    "id": attempt_id,
-                    "case_id": case_id,
-                    "status": "apply_failed",
-                    "patch_text": patch_text,
-                    "log": log,
-                    "created_at": now,
-                    "applied_at": None,
-                }
-            )
-            self.store.update_case(case_id, patch_text=patch_text, updated_at=now)
-            return attempt
-        verification = self.runner.run(str(workspace), FIXED_COMMAND)
-        status = "verified" if verification.status == "passed" else "red"
-        log = f"$ git apply\napplied files: {', '.join(paths)}\n\n{verification.log}"
-        attempt = self.store.add_attempt(
+    def check_patch(
+        self, case_id: str, patch_text: str, *, expected_revision: str | None = None
+    ) -> tuple[bool, str]:
+        with _case_mutation_lock(self._case_dir(case_id)):
+            return self._check_patch_locked(case_id, patch_text, expected_revision)
+
+    def _record_attempt(
+        self,
+        case_id: str,
+        attempt_id: str,
+        status: str,
+        patch_text: str,
+        log: str,
+        now: str,
+        *,
+        applied_at: str | None,
+        case_status: str | None = None,
+    ) -> dict[str, Any]:
+        values: dict[str, Any] = {"patch_text": patch_text, "updated_at": now}
+        if case_status is not None:
+            values["status"] = case_status
+            values["last_log"] = log
+        return self.store.add_attempt_and_update_case(
             {
                 "id": attempt_id,
                 "case_id": case_id,
@@ -276,27 +369,86 @@ class CaseService:
                 "patch_text": patch_text,
                 "log": log,
                 "created_at": now,
-                "applied_at": now,
-            }
-        )
-        self.store.update_case(
+                "applied_at": applied_at,
+            },
             case_id,
-            status=status,
-            last_log=verification.log,
-            patch_text=patch_text,
-            updated_at=now_iso(),
+            values,
         )
-        return attempt
+
+    def apply_patch(
+        self,
+        case_id: str,
+        patch_text: str,
+        *,
+        expected_revision: str | None = None,
+        expected_patch_hash: str | None = None,
+    ) -> dict[str, Any]:
+        patch_text = normalize_patch_text(patch_text)
+        paths = validate_patch(patch_text)
+        actual_hash = patch_sha256(patch_text)
+        if expected_patch_hash and expected_patch_hash != actual_hash:
+            raise Conflict("The pasted patch does not match the reviewed patch hash")
+        with _case_mutation_lock(self._case_dir(case_id)):
+            case = self.store.get_case(case_id)
+            if not case:
+                raise NotFound("Case not found")
+            if expected_revision and self.workspace_revision(case_id) != expected_revision:
+                raise Conflict("The workspace changed after the patch was reviewed; preview again")
+            workspace = self.workspace(case_id)
+            attempt_id = _id("attempt")
+            now = now_iso()
+            patch_file = self._patch_file(case_id, patch_text)
+            check = _git(workspace, "apply", "--check", str(patch_file))
+            if check.returncode != 0:
+                log = f"$ git apply --check\n{check.stderr.strip()}\n\ncheck: failed"
+                return self._record_attempt(case_id, attempt_id, "check_failed", patch_text, log, now, applied_at=None)
+            applied = _git(workspace, "apply", str(patch_file))
+            if applied.returncode != 0:
+                log = f"$ git apply\n{applied.stderr.strip()}\n\napply: failed"
+                return self._record_attempt(case_id, attempt_id, "apply_failed", patch_text, log, now, applied_at=None)
+            try:
+                verification = self.runner.run(str(workspace), FIXED_COMMAND)
+                status = "verified" if verification.status == "passed" else "red"
+                verification_log = verification.log
+            except Exception as exc:  # files are already changed; record the real partial state
+                status = "error"
+                verification_log = (
+                    f"$ {FIXED_COMMAND}\nPatch was applied, but verification did not complete: {exc}"
+                )
+            log = f"$ git apply\napplied files: {', '.join(paths)}\n\n{verification_log}"
+            case_status = "verified" if status == "verified" else "red"
+            return self._record_attempt(
+                case_id,
+                attempt_id,
+                status,
+                patch_text,
+                log,
+                now,
+                applied_at=now,
+                case_status=case_status,
+            )
 
     def reset(self, case_id: str) -> None:
-        workspace = self.workspace(case_id)
-        result = _git(workspace, "reset", "--hard", "HEAD")
-        if result.returncode != 0:
-            raise Conflict(f"Could not reset the workspace: {result.stderr.strip()}")
-        clean = _git(workspace, "clean", "-fd")
-        if clean.returncode != 0:
-            raise Conflict(f"Could not clean the workspace: {clean.stderr.strip()}")
-        self.store.update_case(case_id, status="red", patch_text="", updated_at=now_iso())
+        with _case_mutation_lock(self._case_dir(case_id)):
+            case = self.store.get_case(case_id)
+            if not case:
+                raise NotFound("Case not found")
+            workspace = self.workspace(case_id)
+            result = _git(workspace, "reset", "--hard", "HEAD")
+            if result.returncode != 0:
+                raise Conflict(f"Could not reset the workspace: {result.stderr.strip()}")
+            clean = _git(workspace, "clean", "-fd")
+            if clean.returncode != 0:
+                raise Conflict(f"Could not clean the workspace: {clean.stderr.strip()}")
+            baseline_status = case.get("baseline_status") or "red"
+            baseline_log = case.get("initial_log") or "Reset to the baseline. Run tests to confirm."
+            self.store.update_case(
+                case_id,
+                status=baseline_status,
+                last_log=baseline_log,
+                patch_text="",
+                updated_at=now_iso(),
+            )
 
     def export_payload(self, case_id: str) -> dict[str, Any]:
         case = self.store.get_case(case_id)
@@ -310,7 +462,9 @@ class CaseService:
             "tasks": tasks,
             "diff": self.diff(case_id),
             "summary": summarize_pytest(case["last_log"]),
+            "workspace_revision": self.workspace_revision(case_id),
             "test_command": FIXED_COMMAND,
+            "product_version": __version__,
         }
 
     def export_markdown(self, case_id: str) -> str:
@@ -322,13 +476,21 @@ class CaseService:
             f"- Case: `{case['id']}`",
             f"- Source: `{case['source_kind']}` / `{case['source_ref']}`",
             f"- Status: `{case['status']}`",
+            f"- Baseline status: `{case.get('baseline_status', 'red')}`",
+            f"- Workspace revision: `{payload['workspace_revision']}`",
             f"- Fixed command: `{FIXED_COMMAND}`",
-            f"- Summary: {payload['summary']}",
+            f"- Latest summary: {payload['summary']}",
             "",
-            "## Failure log",
+            "## Initial failure log",
             "",
             "```text",
-            case["last_log"] or case["initial_log"],
+            case["initial_log"] or "(no initial log)",
+            "```",
+            "",
+            "## Latest verification log",
+            "",
+            "```text",
+            case["last_log"] or "(no verification run)",
             "```",
             "",
             "## Current diff",

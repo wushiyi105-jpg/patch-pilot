@@ -20,6 +20,7 @@
 {% else %}
 <section class="preview-grid">
   <form class="form-card" method="post" action="/app/cases/{{ case.id }}/assistant/preview">
+    {% if continued_from %}<input type="hidden" name="continued_from" value="{{ continued_from }}">{% endif %}
     <label class="field">
       <span>Repair goal</span>
       <textarea name="goal" rows="4" maxlength="500" placeholder="Make the threshold test pass without changing the other behaviour."></textarea>

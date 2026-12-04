@@ -39,6 +39,19 @@ def config_fingerprint(base_url: str, model: str, key_last4: str, version: int) 
     return "sha256:" + hashlib.sha256(material).hexdigest()
 
 
+def text_sha256(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def normalize_patch_text(patch_text: str) -> str:
+    """Normalize browser textarea CRLF without changing the diff meaning."""
+    return (patch_text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def patch_sha256(patch_text: str) -> str:
+    return text_sha256(normalize_patch_text(patch_text).strip() + "\n")
+
+
 def host_of(base_url: str) -> str:
     from urllib.parse import urlparse
 
@@ -104,7 +117,7 @@ def list_text_files(workspace: Path) -> list[str]:
 
 
 def validate_patch(patch_text: str) -> list[str]:
-    text = (patch_text or "").strip()
+    text = normalize_patch_text(patch_text).strip()
     if not text:
         raise ValidationError("Patch is empty")
     if len(text.encode("utf-8")) > MAX_PATCH_BYTES:
@@ -126,9 +139,16 @@ def validate_patch(patch_text: str) -> list[str]:
     return sorted(set(paths))
 
 
-def check_evidence(workspace: Path, evidence: Iterable[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]:
+def check_evidence(
+    workspace: Path,
+    evidence: Iterable[dict[str, Any]],
+    *,
+    allowed_paths: Iterable[str] | None = None,
+    provided_excerpts: dict[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
     checked: list[dict[str, Any]] = []
     problems: list[str] = []
+    allowed = {normalize_rel(path) for path in allowed_paths} if allowed_paths is not None else None
     for item in list(evidence)[:12]:
         if not isinstance(item, dict):
             problems.append("Evidence entry is not an object")
@@ -136,22 +156,42 @@ def check_evidence(workspace: Path, evidence: Iterable[dict[str, Any]]) -> tuple
         path = str(item.get("path", ""))
         quote = str(item.get("quote", "")).strip()
         try:
+            normalized = normalize_rel(path)
+        except ValidationError as exc:
+            problems.append(str(exc))
+            continue
+        if allowed is not None and normalized not in allowed:
+            problems.append(f"Evidence path was not in the confirmed scope: {normalized}")
+            continue
+        try:
             line_number = int(item.get("line", 0))
         except (TypeError, ValueError):
             line_number = 0
         try:
-            text = read_text_file(workspace, path, limit=MAX_FILE_BYTES)
+            text = read_text_file(workspace, normalized, limit=MAX_FILE_BYTES)
         except ValidationError as exc:
             problems.append(str(exc))
             continue
         lines = text.splitlines()
         if line_number < 1 or line_number > len(lines):
-            problems.append(f"Evidence line is outside {path}: {line_number}")
+            problems.append(f"Evidence line is outside {normalized}: {line_number}")
             continue
+        if provided_excerpts is not None:
+            excerpt = provided_excerpts.get(normalized)
+            if excerpt is None:
+                problems.append(f"Evidence path was not provided to the model: {normalized}")
+                continue
+            excerpt_lines = excerpt.splitlines()
+            if line_number > len(excerpt_lines):
+                problems.append(f"Evidence line was not provided to the model: {normalized}:{line_number}")
+                continue
+            if not quote or quote not in excerpt_lines[line_number - 1]:
+                problems.append(f"Quote was not present in the provided excerpt: {normalized}:{line_number}")
+                continue
         if not quote or quote not in lines[line_number - 1]:
-            problems.append(f"Quote was not found on {path}:{line_number}")
+            problems.append(f"Quote was not found on {normalized}:{line_number}")
             continue
-        checked.append({"path": path, "line": line_number, "quote": quote})
+        checked.append({"path": normalized, "line": line_number, "quote": quote})
     return checked, problems
 
 

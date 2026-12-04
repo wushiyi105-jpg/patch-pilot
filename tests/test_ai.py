@@ -3,12 +3,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from patch_pilot.adapters.crypto import SecretBox
 from patch_pilot.adapters.db import Store
 from patch_pilot.adapters.model_api import FakeModelClient
 from patch_pilot.adapters.runner import RunResult
 from patch_pilot.app.assistant import AssistantService
 from patch_pilot.app.cases import CaseService
+from patch_pilot.domain.errors import Conflict
 from patch_pilot.domain.rules import now_iso
 
 PATCH = """diff --git a/cart.py b/cart.py
@@ -141,7 +144,7 @@ def test_bad_evidence_becomes_partial(tmp_path: Path) -> None:
     assert task["status"] == "partial"
     assert task["result"]["needs_review"] is True
     assert task["result"]["judgment"]["confidence"] == 1.0
-    assert any("Quote was not found" in item for item in task["result"]["problems"])
+    assert any("Quote was not present in the provided excerpt" in item for item in task["result"]["problems"])
 
 
 def test_budget_stops_a_tool_loop(tmp_path: Path) -> None:
@@ -163,7 +166,7 @@ def test_budget_stops_a_tool_loop(tmp_path: Path) -> None:
     assert len(task["result"]["tool_trace"]) == 4
 
 
-def test_missing_file_tool_error_changes_next_action(tmp_path: Path) -> None:
+def test_tool_outside_confirmed_scope_is_rejected(tmp_path: Path) -> None:
     class MissingModel(FakeModelClient):
         pass
 
@@ -199,7 +202,7 @@ def test_missing_file_tool_error_changes_next_action(tmp_path: Path) -> None:
     assistant2.confirm(task2["id"])
     final = assistant2.run_sync(task2["id"])
     assert final["status"] == "partial"
-    assert "MISSING_FILE" in final["result"]["tool_trace"][0]["observation"]
+    assert "TOOL_ERROR: path is outside the confirmed scope" in final["result"]["tool_trace"][0]["observation"]
 
 
 def test_invalid_json_fails_without_patch(tmp_path: Path) -> None:
@@ -212,3 +215,50 @@ def test_invalid_json_fails_without_patch(tmp_path: Path) -> None:
     assert task["status"] == "failed"
     assert "repair schema" in task["error"]
     assert task["result"] is None
+
+
+def test_list_files_only_returns_confirmed_scope(tmp_path: Path) -> None:
+    class ListModel:
+        def complete(self, base_url, api_key, model, messages):
+            joined = "\n".join(str(item.get("content", "")) for item in messages)
+            if "TOOL_OBSERVATION" not in joined:
+                return json.dumps(
+                    {
+                        "judgment": {
+                            "root_cause": "check",
+                            "severity": "low",
+                            "confidence": 0.5,
+                            "evidence": [{"path": "cart.py", "line": 5, "quote": "if subtotal_cents > 5000:"}],
+                        },
+                        "explanation": "Need the confirmed file list.",
+                        "patch": "",
+                        "tool_request": {"name": "list_files", "arguments": {}},
+                    }
+                )
+            return json.dumps(
+                {
+                    "judgment": {
+                        "root_cause": "boundary",
+                        "severity": "low",
+                        "confidence": 0.5,
+                        "evidence": [{"path": "cart.py", "line": 5, "quote": "if subtotal_cents > 5000:"}],
+                    },
+                    "explanation": "Use the confirmed file only.",
+                    "patch": PATCH,
+                    "tool_request": None,
+                }
+            )
+
+    assistant, store, cases, case, _ = make_service(tmp_path, ListModel())
+    task = assistant.preview(case["id"], "Goal", ["cart.py"])
+    assistant.confirm(task["id"])
+    task = assistant.run_sync(task["id"])
+    assert json.loads(task["result"]["tool_trace"][0]["observation"]) == ["cart.py"]
+
+
+def test_confirm_rejects_workspace_changed_after_preview(tmp_path: Path) -> None:
+    assistant, store, cases, case, _ = make_service(tmp_path, FakeModelClient())
+    task = assistant.preview(case["id"], "Goal", ["cart.py"])
+    (cases.workspace(case["id"]) / "cart.py").write_text("changed = True\n", encoding="utf-8")
+    with pytest.raises(Conflict, match="changed after preview"):
+        assistant.confirm(task["id"])

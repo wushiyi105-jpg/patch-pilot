@@ -1,37 +1,39 @@
 # Build status
 
-Version 0.1.0 · release candidate with green remote CI. This is not a commercial acceptance record.
+Version 0.1.1 · review candidate for Codex PP1—PP7 re-review. This is not a commercial acceptance record.
 
-## Verified
+## What changed in 0.1.1
 
-- Repository: `https://github.com/wushiyi105-jpg/patch-pilot`, branch `codex/initial-build`, not a fork.
-- Last code commit: `5b68ffa74da20c77fa74887ab6abb5a4d7ce7060`.
-- Remote CI: [run 47376007325](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47376007325), four jobs, all successful.
-- Python 3.10 and 3.12: 29 tests each, 0 failures, 0 errors, 0 skipped.
-- Local Windows 3.12: 29 tests passed. The runner keeps `SYSTEMROOT` and `WINDIR` in its sanitized
-  environment; without them, pytest plugin imports fail on Windows before the case test can run. A
-  regression test also asserts that an API key in the parent environment is not copied.
-- Wheel job: build, install into a clean directory outside the source tree, initialize the database,
-  create the sample case, start the server, and fetch `/health`, `/`, `/app/cases/new`, and
-  `/static/app.css`.
-- Browser job: real Chromium through Playwright; create the sample, save BYOK settings, preview,
-  confirm, wait for the simulated model task, and capture eight screenshots at desktop and phone widths.
-- Earlier failure [run 47372477093](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47372477093)
-  caught a real status bug: invalid evidence still reported `succeeded`. Commit `18fca44` now returns
-  `partial`, and the regression is covered by `tests/test_ai.py::test_bad_evidence_becomes_partial`.
+- Confirmed scope now constrains every tool and every evidence citation; selected files are checked by
+  hash and whole-workspace revision before confirmation, before each model/tool step, and before patch
+  check. Empty or out-of-scope evidence cannot produce `succeeded`.
+- Task terminal writes require the current owner, a live lease, and the correct cancel state. Expired
+  workers become `interrupted` rows; they are not resumed or overwritten.
+- Patch check/apply, test run, and reset use a cross-process case lock. Patches are immutable hash-named
+  files; apply binds the reviewed revision and patch hash; attempt and case rows commit together.
+- Runner timeout handling accepts bytes/None on either stream, caps output, stops the process tree, and
+  no longer calls the copied folder an OS sandbox.
+- Production HTTP client refuses redirects. Synthetic HTTP tests cover success, 401/403, timeout, bad
+  JSON, empty content, and redirect key leakage.
+- Real Chromium evidence runs the full red → preview → tool → draft → apply → green → export → reset loop
+  at 1280/768/360 widths.
+- Reset restores the baseline status/log; diff/export include untracked new files; initial failure and
+  latest verification are separate.
 
-The `v0.1.0` tag is applied to the documentation commit containing this file. The last code change is the
-commit above; the tag commit changes documentation only and has its own CI run. The repository Releases
-page holds the exact tag SHA and release notes.
+## Verification status
+
+- Local targeted tests passed during implementation, including the new lease, scope, revision, runner,
+  HTTP, reset, and export cases. The reported full local suite is not being re-run as review evidence.
+- Remote CI for this 0.1.1 commit is the evidence of record; fill the exact run and JUnit counts in
+  `DOUBAO_FIX_REPORT.md` after it completes.
+- The `v0.1.0` tag remains unchanged. No new tag or Release is created for this review candidate.
 
 ## Not yet verified
 
-- Real model quality, latency, or provider compatibility. CI uses a deterministic fake model and makes no
-  third-party request. A real key and endpoint have not been exercised.
-- Real user trial, willingness to pay, or retention. No such claim is made.
-- Windows-specific file permissions beyond the local development environment.
+- Real model quality, latency, or provider compatibility. CI uses a local synthetic HTTP endpoint.
+- Real user trial, willingness to pay, or retention.
+- An OS-level sandbox. Tests run as the current local user in the copied folder.
 
 ## Next action
 
-Codex review and a real BYOK trial on a small repository. Any product change after this point should use a
-new version number; do not move `v0.1.0`.
+Codex re-review against PP1—PP7, then a real BYOK trial if desired. Do not move `v0.1.0`.

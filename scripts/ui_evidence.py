@@ -1,8 +1,16 @@
-"""Real-browser smoke evidence for the workbench. CI-only fake model, no third-party call."""
+"""Real browser evidence for the complete red-to-green loop.
+
+The app talks to a real local HTTP synthetic model through OpenAICompatibleClient. The
+PATCH_PILOT_MOCK_MODEL branch is deliberately not enabled. No third-party request and
+no real key are used.
+"""
 
 from __future__ import annotations
 
+import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -10,6 +18,7 @@ import urllib.request
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
+from synthetic_model_server import start_server
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "artifacts" / "ui"
@@ -19,7 +28,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 
 
 def wait_for_server() -> None:
-    for _ in range(60):
+    for _ in range(80):
         try:
             with urllib.request.urlopen(f"{BASE}/health", timeout=1) as response:
                 if response.status == 200:
@@ -29,10 +38,24 @@ def wait_for_server() -> None:
     raise RuntimeError("server did not become healthy")
 
 
+def remove_evidence_tree(path: Path) -> None:
+    if not path.exists():
+        return
+    for item in path.rglob("*"):
+        try:
+            os.chmod(item, stat.S_IWRITE | stat.S_IREAD)
+        except OSError:
+            pass
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def main() -> int:
+    remove_evidence_tree(OUT)
     OUT.mkdir(parents=True, exist_ok=True)
+    model_server, _, model_state = start_server()
+    model_port = model_server.server_address[1]
     env = os.environ.copy()
-    env["PATCH_PILOT_MOCK_MODEL"] = "1"
+    env.pop("PATCH_PILOT_MOCK_MODEL", None)
     server = subprocess.Popen(
         [sys.executable, "-m", "patch_pilot", "serve", "--data-dir", str(DATA), "--port", str(PORT)],
         cwd=str(ROOT),
@@ -53,45 +76,91 @@ def main() -> int:
             page.locator('input[name="title"]').fill("Threshold bug in a shipping fee")
             page.get_by_role("button", name="Copy case and run tests").click()
             page.wait_for_url("**/app/cases/**")
+            case_url = page.url.split("?")[0]
             page.get_by_text("Failure log").first.wait_for()
             page.screenshot(path=str(OUT / "02-case-bench-1280.png"), full_page=True)
-
+            page.set_viewport_size({"width": 768, "height": 1024})
+            page.screenshot(path=str(OUT / "03-case-bench-768.png"), full_page=True)
             page.set_viewport_size({"width": 390, "height": 844})
-            page.screenshot(path=str(OUT / "03-case-bench-390.png"), full_page=True)
+            page.screenshot(path=str(OUT / "04-case-bench-390.png"), full_page=True)
 
             page.goto(f"{BASE}/app/settings/ai", wait_until="networkidle")
-            page.locator('input[name="base_url"]').fill("https://api.example.com/v1")
-            page.locator('input[name="model"]').fill("ci-fake-model")
-            page.locator('input[name="api_key"]').fill("sk-ci-fake-key")
+            page.locator('input[name="base_url"]').fill(f"http://127.0.0.1:{model_port}/v1")
+            page.locator('input[name="model"]').fill("ci-http-model")
+            page.locator('input[name="api_key"]').fill("sk-ci-http-key")
             page.get_by_role("button", name="Save configuration").click()
             page.wait_for_url("**/app/settings/ai")
 
             page.set_viewport_size({"width": 1280, "height": 900})
             page.goto(f"{BASE}/app", wait_until="networkidle")
-            page.screenshot(path=str(OUT / "06-queue-1280.png"), full_page=True)
-            page.set_viewport_size({"width": 768, "height": 1024})
-            page.screenshot(path=str(OUT / "06-queue-768.png"), full_page=True)
-
-            page.set_viewport_size({"width": 1280, "height": 900})
-            page.goto(f"{BASE}/app", wait_until="networkidle")
             page.locator("a.case-strip").first.click()
             page.wait_for_url("**/app/cases/**")
-            case_url = page.url
+            case_url = page.url.split("?")[0]
             page.goto(f"{case_url}/assistant", wait_until="networkidle")
-            page.locator('textarea[name="goal"]').fill("Make the boundary test pass without changing the other behaviour.")
+            page.locator('textarea[name="goal"]').fill(
+                "Make the boundary test pass without changing the other behaviour."
+            )
             page.get_by_role("button", name="Preview task").click()
             page.wait_for_url("**/app/tasks/**")
+            task_id = page.url.rstrip("/").split("/")[-1]
+            assert model_state.requests == [], "preview must not send a model request"
+            before = page.request.get(f"{case_url}/export?format=json").json()
+            assert before["case"]["status"] == "red"
+            assert "no working-tree changes" in before["diff"]
             page.get_by_role("button", name="Confirm and run").click()
-            page.get_by_text("Patch draft ready").wait_for(timeout=30_000)
-            page.screenshot(path=str(OUT / "04-task-result-1280.png"), full_page=True)
-
+            page.get_by_text("Patch draft ready").wait_for(timeout=45_000)
+            assert len(model_state.requests) >= 2
+            page.screenshot(path=str(OUT / "05-task-result-1280.png"), full_page=True)
+            page.set_viewport_size({"width": 768, "height": 1024})
+            page.screenshot(path=str(OUT / "06-task-result-768.png"), full_page=True)
             page.set_viewport_size({"width": 360, "height": 800})
-            page.screenshot(path=str(OUT / "05-task-result-360.png"), full_page=True)
+            page.screenshot(path=str(OUT / "07-task-result-360.png"), full_page=True)
 
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.get_by_role("button", name="Check and apply this patch").click()
+            page.wait_for_url("**/app/cases/**")
+            page.get_by_text("Verified").first.wait_for(timeout=45_000)
+            page.screenshot(path=str(OUT / "08-case-verified-1280.png"), full_page=True)
+            page.set_viewport_size({"width": 768, "height": 1024})
+            page.screenshot(path=str(OUT / "09-case-verified-768.png"), full_page=True)
             page.set_viewport_size({"width": 360, "height": 800})
+            page.screenshot(path=str(OUT / "10-case-verified-360.png"), full_page=True)
+
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.goto(case_url, wait_until="networkidle")
+            with page.expect_download() as download_info:
+                page.locator('a[href*="export?format=markdown"]').click()
+            download_info.value.save_as(str(OUT / "case-record.md"))
+            response = page.request.get(f"{case_url}/export?format=json")
+            assert response.ok
+            record = response.json()
+            assert record["case"]["status"] == "verified"
+            assert record["case"]["id"] == case_url.rstrip("/").split("/")[-1]
+            assert record["attempts"][0]["status"] == "verified"
+            assert record["tasks"][0]["id"] == task_id
+            assert record["product_version"]
+            assert "2 passed" in record["case"]["last_log"]
+            assert "subtotal_cents >= 5000" in record["diff"]
+            (OUT / "case-record.json").write_text(
+                json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+
+            page.get_by_role("button", name="Reset workspace").click()
+            page.wait_for_url("**/app/cases/**")
+            page.locator(".badge", has_text="Red").first.wait_for(timeout=15_000)
+            page.screenshot(path=str(OUT / "11-case-reset-1280.png"), full_page=True)
+
+            page.goto(f"{BASE}/app", wait_until="networkidle")
+            page.screenshot(path=str(OUT / "12-queue-1280.png"), full_page=True)
+            page.set_viewport_size({"width": 768, "height": 1024})
+            page.screenshot(path=str(OUT / "13-queue-768.png"), full_page=True)
+            page.set_viewport_size({"width": 360, "height": 800})
+            page.screenshot(path=str(OUT / "14-queue-360.png"), full_page=True)
             page.goto(f"{BASE}/", wait_until="networkidle")
-            page.screenshot(path=str(OUT / "07-landing-360.png"), full_page=True)
+            page.screenshot(path=str(OUT / "15-landing-360.png"), full_page=True)
             browser.close()
+        assert len(model_state.requests) >= 2, "the app did not use the real HTTP adapter"
+        print(f"model_requests={len(model_state.requests)} redirect_target_hits={len(model_state.redirect_target_hits)}")
         return 0
     finally:
         server.terminate()
@@ -103,6 +172,8 @@ def main() -> int:
             log = server.stdout.read()
             if log:
                 print(log[-4000:])
+        model_server.shutdown()
+        model_server.server_close()
 
 
 if __name__ == "__main__":
