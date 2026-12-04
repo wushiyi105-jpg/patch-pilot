@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Pilot profile — Patch Pilot{% endblock %}
+{% block content %}
+<section class="section-head">
+  <div><p class="kicker">PILOT / LOCAL IDENTITY</p><h1>{{ settings.display_name }}</h1><p class="lede">{{ settings.role }} · this profile is stored in the local data directory.</p></div>
+</section>
+
+<div class="two-col">
+  <form class="form-card" method="post" action="/app/me">
+    <label class="field"><span>Display name</span><input type="text" name="display_name" maxlength="80" value="{{ settings.display_name }}"></label>
+    <label class="field"><span>Repair role</span><input type="text" name="role" maxlength="80" value="{{ settings.role }}"></label>
+    <div class="form-actions"><button class="button primary" type="submit">Save profile</button></div>
+  </form>
+  <aside class="side-notes">
+    <h2>Recent work</h2>
+    <div class="task-links">
+      {% for item in recent %}
+      <a class="task-pill" href="/app/cases/{{ item.id }}"><span class="badge {{ item.status|status_class }}">{{ item.status|status_label }}</span><small>{{ item.title }}</small></a>
+      {% else %}<p class="muted">No cases yet.</p>{% endfor %}
+    </div>
+    <p class="muted">There is no password or remote account. The local profile names the export owner and the repair role shown in the workbench.</p>
+  </aside>
+</div>
+{% endblock %}

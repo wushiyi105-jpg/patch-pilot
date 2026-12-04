@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "patch-pilot"
+version = "0.1.0"
+description = "A local workbench for turning a small-repository test failure into a reviewed patch."
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "罗之之", email = "15071889700@163.com"}]
+dependencies = [
+  "fastapi>=0.115,<1",
+  "uvicorn>=0.30,<1",
+  "jinja2>=3.1,<4",
+  "python-multipart>=0.0.9,<1",
+  "cryptography>=43,<47",
+  "sqlalchemy>=2,<3",
+  "alembic>=1.13,<2",
+  "pytest>=8,<10",
+]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.17,<0.18", "playwright>=1.49,<2", "httpx>=0.27,<1"]
+
+[project.scripts]
+patch-pilot = "patch_pilot.iface.cli:main"
+patch-pilot-web = "patch_pilot.iface.web:main"
+
+[tool.setuptools.packages.find]
+include = ["patch_pilot*"]
+
+[tool.setuptools.package-data]
+patch_pilot = [
+  "resources/templates/*.html",
+  "resources/templates/partials/*.html",
+  "resources/static/*",
+  "resources/migrations/*.py",
+  "resources/migrations/*.mako",
+  "resources/migrations/versions/*.py",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}Repair draft — {{ case.title }}{% endblock %}
+{% block content %}
+<section class="section-head">
+  <div>
+    <p class="kicker">MODEL TASK / SCOPED PREVIEW</p>
+    <h1>Draft a patch for {{ case.title }}</h1>
+    <p class="lede">Preview first: no request is sent until you confirm. The model sees the failure log and only the files checked below.</p>
+  </div>
+  <a class="text-link" href="/app/cases/{{ case.id }}">← Repair bench</a>
+</section>
+
+{% if not ai_ready %}
+<section class="empty-state">
+  <span class="empty-mark">KEY</span>
+  <h2>Model access is not configured</h2>
+  <p>Patch Pilot still works manually: read the log, edit a diff, check and apply it. To use the assistant, add your own OpenAI-compatible endpoint and key.</p>
+  <a class="button primary" href="/app/settings/ai">Open model access</a>
+</section>
+{% else %}
+<section class="preview-grid">
+  <form class="form-card" method="post" action="/app/cases/{{ case.id }}/assistant/preview">
+    <label class="field">
+      <span>Repair goal</span>
+      <textarea name="goal" rows="4" maxlength="500" placeholder="Make the threshold test pass without changing the other behaviour."></textarea>
+    </label>
+    <fieldset class="file-picker">
+      <legend>Files sent to the model <small>up to 4, 12,000 characters total</small></legend>
+      {% for file in files[:20] %}
+      <label class="file-row">
+        <input type="checkbox" name="files" value="{{ file }}" {% if loop.index <= 4 %}checked{% endif %}>
+        <span>{{ file }}</span>
+      </label>
+      {% else %}
+      <p class="muted">No supported text files in this case.</p>
+      {% endfor %}
+    </fieldset>
+    <div class="send-box">
+      <span class="kicker">DESTINATION</span>
+      <strong>{{ ai_config.model }}</strong>
+      <small>{{ ai_config.base_url }}</small>
+      <span class="muted">Key {{ ai_config.key_last4 }} · config v{{ ai_config.version }}</span>
+      <p>Only the selected excerpts and failure log are sent. The key, database, and unselected files are not.</p>
+    </div>
+    <div class="form-actions"><button class="button primary" type="submit">Preview task</button></div>
+  </form>
+
+  <aside class="side-notes">
+    <h2>What happens next</h2>
+    <ol class="step-list">
+      <li><strong>Preview</strong> stores the scope and config fingerprint. No network call.</li>
+      <li><strong>Confirm</strong> starts one bounded task: up to 4 model calls and 3 read-only tool steps.</li>
+      <li><strong>Review</strong> the judgement, evidence lines, and diff. Nothing is applied.</li>
+      <li><strong>Check and apply</strong> from the bench if you accept the diff.</li>
+    </ol>
+    <div class="boundary-note small">
+      <h3>Tools the model may request</h3>
+      <p><code>list_files</code>, <code>read_file</code>, <code>search_text</code>. No shell, no package install, no patch apply, no network tool.</p>
+    </div>
+  </aside>
+</section>
+{% endif %}
+
+<section class="attempt-rail">
+  <div class="section-head compact"><div><p class="kicker">TASK LOG</p><h2>Previous drafts</h2></div></div>
+  {% if tasks %}
+  <div class="task-links">
+    {% for task in tasks %}
+    <a href="/app/tasks/{{ task.id }}" class="task-pill"><span class="badge {{ task.status|status_class }}">{{ task.status|status_label }}</span><small>{{ task.created_at|short_dt }}</small></a>
+    {% endfor %}
+  </div>
+  {% else %}<p class="empty-inline">No task has been previewed for this case.</p>{% endif %}
+</section>
+{% endblock %}

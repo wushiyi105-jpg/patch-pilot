@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Help — Patch Pilot{% endblock %}
+{% block content %}
+<section class="section-head">
+  <div><p class="kicker">OPERATIONS / READ ME FIRST</p><h1>How the bay works</h1><p class="lede">A short field guide to what is copied, what is executed, and what leaves the machine.</p></div>
+</section>
+
+<div class="help-grid">
+  <article><h2>1. Copy</h2><p>Choose the sample or an absolute local folder. Patch Pilot copies supported text files into <code>data/cases/&lt;id&gt;/repo</code> and runs <code>git init</code> there. The source folder is not written to.</p></article>
+  <article><h2>2. Verify</h2><p>The only verification command is <code>python -m pytest -q</code>. It runs in the copied workspace with a 30-second timeout and a sanitized environment.</p></article>
+  <article><h2>3. Draft</h2><p>The assistant preview shows the selected files and destination. Confirming sends the failure log and excerpts to your model endpoint. The model has three read-only tools and no shell.</p></article>
+  <article><h2>4. Apply</h2><p>The generated diff is a draft. <code>git apply --check</code> runs first; only a passing diff is applied. Tests run again and the attempt keeps both logs.</p></article>
+  <article><h2>5. Export</h2><p>Markdown and JSON records contain the case, failure log, attempts, diff, and latest model task. Use the default from Settings or pass <code>?format=json</code>.</p></article>
+  <article><h2>6. Recover</h2><p>A failed model call leaves the case and any prior draft intact. Use <strong>Reset workspace</strong> to return to the committed baseline. A cancelled task keeps its trace; start a new preview to continue.</p></article>
+</div>
+
+<section class="boundary-note">
+  <h2>Boundary card</h2>
+  <ul>
+    <li>Local single-user app; no remote account, team sharing, or telemetry.</li>
+    <li>No clone, package installation, arbitrary command, or model-applied patch.</li>
+    <li>No real key in tests or CI. The configured endpoint is the only outbound business request.</li>
+    <li>Real model quality is not verified until you use your own key.</li>
+  </ul>
+</section>
+{% endblock %}

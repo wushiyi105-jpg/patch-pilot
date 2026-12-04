@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}Task {{ task.id }} — Patch Pilot{% endblock %}
+{% block content %}
+<section class="task-head">
+  <div>
+    <p class="kicker">MODEL TASK / {{ task.id }}</p>
+    <h1>{{ case.title if case else "Unknown case" }}</h1>
+    <p class="lede">Scope: {{ task.scope.files|join(", ") }} → {{ task.scope.destination.host }} / {{ task.scope.destination.model }}</p>
+  </div>
+  <div class="task-head-actions">
+    <span class="badge {{ task.status|status_class }}">{{ task.status|status_label }}</span>
+    {% if task.status == 'awaiting_confirmation' %}
+    <form method="post" action="/app/tasks/{{ task.id }}/confirm"><button class="button primary" type="submit">Confirm and run</button></form>
+    {% endif %}
+    {% if task.status in ['awaiting_confirmation','queued','running'] %}
+    <form method="post" action="/app/tasks/{{ task.id }}/cancel"><button class="button ghost" type="submit">Cancel task</button></form>
+    {% endif %}
+    {% if case %}<a class="text-link" href="/app/cases/{{ case.id }}">← Repair bench</a>{% endif %}
+  </div>
+</section>
+
+{% if task.status == 'awaiting_confirmation' %}
+<div class="notice warn">
+  <strong>Nothing has been sent yet.</strong> Confirm to send the failure log and {{ task.scope.files|length }} selected file excerpt(s) to {{ task.scope.destination.host }}. The saved config is v{{ task.config_version }}.
+</div>
+{% elif task.status in ['queued','running'] %}
+<div class="notice live" id="live-notice"><strong>Task is {{ task.status }}.</strong> The worker checks cancellation and the saved configuration before every call. This page refreshes its status every 2 seconds.</div>
+{% elif task.status == 'succeeded' %}
+<div class="notice ok"><strong>Patch draft ready.</strong> It passed the local check gate. It has not been applied; review the evidence and use the apply form.</div>
+{% elif task.status == 'partial' %}
+<div class="notice warn"><strong>Partial result.</strong> The model produced a judgement or explanation but no usable patch. The case is still red; edit the diff manually or run a new task.</div>
+{% elif task.status == 'cancelled' %}
+<div class="notice muted"><strong>Task cancelled.</strong> Any completed tool observations remain below. No patch was applied.</div>
+{% elif task.status == 'failed' %}
+<div class="notice bad"><strong>Task failed.</strong> {{ task.error or "The model did not return a usable result." }}</div>
+{% endif %}
+
+<div class="result-grid">
+  <section class="result-card judgment">
+    <p class="kicker">01 / JUDGEMENT</p>
+    {% if task.result and task.result.judgment %}
+      <h2>{{ task.result.judgment.root_cause or "No root cause returned" }}</h2>
+      <div class="meta-row">
+        <span class="badge {{ 'bad' if task.result.judgment.severity == 'high' else 'warn' if task.result.judgment.severity == 'medium' else 'muted' }}">{{ task.result.judgment.severity }}</span>
+        <span>confidence {{ "%.2f"|format(task.result.judgment.confidence or 0) }}</span>
+        <span>{{ task.result.judgment.evidence|length }} evidence line(s)</span>
+      </div>
+      <ul class="evidence-list">
+        {% for item in task.result.judgment.evidence %}
+        <li><code>{{ item.path }}:{{ item.line }}</code><span>{{ item.quote }}</span></li>
+        {% else %}<li class="muted">No verified evidence lines.</li>{% endfor %}
+      </ul>
+    {% else %}<p class="muted">No judgement yet.</p>{% endif %}
+  </section>
+
+  <section class="result-card explanation">
+    <p class="kicker">02 / EXPLANATION</p>
+    {% if task.result and task.result.explanation %}
+      <p class="explain-text">{{ task.result.explanation }}</p>
+      <p class="muted">The explanation is model text. The checks below are code-owned.</p>
+    {% else %}<p class="muted">No explanation yet.</p>{% endif %}
+    {% if task.result and task.result.needs_review %}
+      <div class="needs-review">Needs review — a claim, patch, or evidence line did not pass validation.</div>
+    {% endif %}
+  </section>
+</div>
+
+{% if task.result and task.result.patch %}
+<section class="apply-card">
+  <div>
+    <p class="kicker">03 / GENERATED DIFF</p>
+    <h2>Review before apply</h2>
+    <p>{{ task.result.patch_check.detail }}</p>
+  </div>
+  <form method="post" action="/app/cases/{{ task.case_id }}/apply" class="patch-form">
+    <label class="field"><span>Unified diff</span><textarea name="patch" rows="16" spellcheck="false">{{ task.result.patch }}</textarea></label>
+    <div class="form-actions"><button class="button primary" type="submit">Check and apply this patch</button></div>
+  </form>
+</section>
+{% endif %}
+
+<section class="trace-card">
+  <div class="section-head compact"><div><p class="kicker">04 / FLIGHT TRACE</p><h2>Tool observations</h2></div><span class="muted">{{ task.calls_used }} / {{ task.budget_calls }} calls</span></div>
+  {% if task.result and task.result.tool_trace %}
+    {% for step in task.result.tool_trace %}
+    <details class="trace-step" {% if loop.first %}open{% endif %}>
+      <summary><span class="trace-no">{{ step.step }}</span><strong>{{ step.request.name if step.request else "finish" }}</strong><span>{{ step.next_action }}</span></summary>
+      {% if step.request %}<pre class="code">{{ step.observation }}</pre>{% endif %}
+    </details>
+    {% endfor %}
+  {% else %}
+    <p class="empty-inline">No tool step was requested. A single model response produced the draft.</p>
+  {% endif %}
+  {% if task.checkpoint and task.checkpoint.trace %}
+  <p class="muted">Checkpoint saved after the last observation. A cancelled or failed task keeps this trace; a new task starts a new row.</p>
+  {% endif %}
+</section>
+
+<section class="context-drawer">
+  <details>
+    <summary>Scope and failure log sent</summary>
+    <p><strong>Goal:</strong> {{ task.scope.goal }}</p>
+    <p><strong>Files:</strong> {{ task.scope.files|join(", ") }}</p>
+    <pre class="code log">{{ task.scope.log }}</pre>
+  </details>
+</section>
+
+{% if task.status in ['queued','running'] %}
+<script>
+  const target = "/api/tasks/{{ task.id }}";
+  const timer = setInterval(async () => {
+    try {
+      const response = await fetch(target, {headers: {"Accept": "application/json"}});
+      if (!response.ok) return;
+      const data = await response.json();
+      if (!["queued", "running"].includes(data.status)) {
+        clearInterval(timer);
+        window.location.reload();
+      }
+    } catch (error) { /* keep the current page; the user can refresh */ }
+  }, 2000);
+</script>
+{% endif %}
+{% endblock %}

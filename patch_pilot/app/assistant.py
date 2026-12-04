@@ -1,0 +1,411 @@
+"""One bounded repair task: judge, explain, generate a diff, and choose read-only tools."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from patch_pilot.adapters.crypto import SecretBox
+from patch_pilot.adapters.db import Store
+from patch_pilot.app.cases import CaseService
+from patch_pilot.domain.errors import (
+    ConfigurationChanged,
+    Conflict,
+    ModelFailure,
+    NotFound,
+    ValidationError,
+)
+from patch_pilot.domain.rules import (
+    MAX_READ_BYTES,
+    check_evidence,
+    config_fingerprint,
+    host_of,
+    now_iso,
+    read_text_file,
+    resolve_under,
+    truncate,
+    validate_patch,
+)
+from patch_pilot.ports import ModelPort
+
+SYSTEM_PROMPT = """You repair one small Python repository.
+Return only one JSON object with this shape:
+{
+  "judgment": {
+    "root_cause": "short technical cause",
+    "severity": "low|medium|high",
+    "confidence": 0.0,
+    "evidence": [{"path": "relative.py", "line": 1, "quote": "exact text on that line"}]
+  },
+  "explanation": "plain-language reason and uncertainty",
+  "patch": "unified git diff, or empty string if not ready",
+  "tool_request": {"name": "read_file|search_text|list_files", "arguments": {}} or null,
+  "next_action": "one sentence",
+  "needs_review": false
+}
+Rules:
+- Use only files inside the case workspace. Never invent an evidence quote.
+- A tool request is optional. Use one only when it will change your next decision.
+- The patch must begin with diff --git, be minimal, and not touch tests unless the failure is in a test.
+- Do not run commands, install packages, claim the patch was applied, or invent test results.
+- If evidence is insufficient, return an empty patch and needs_review true.
+"""
+
+TOOL_SCHEMA = {
+    "read_file": {"path": "relative path", "start": "optional 1-based line", "end": "optional line"},
+    "search_text": {"query": "text to find", "path": "optional relative path"},
+    "list_files": {},
+}
+
+
+def _future(seconds: int = 120) -> str:
+    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).replace(microsecond=0).isoformat()
+
+
+class AssistantService:
+    def __init__(
+        self,
+        store: Store,
+        cases: CaseService,
+        secrets: SecretBox,
+        model: ModelPort,
+        *,
+        start_workers: bool = True,
+    ) -> None:
+        self.store = store
+        self.cases = cases
+        self.secrets = secrets
+        self.model = model
+        self.start_workers = start_workers
+
+    # Preview ---------------------------------------------------------------
+    def preview(self, case_id: str, goal: str, files: list[str]) -> dict[str, Any]:
+        case = self.store.get_case(case_id)
+        if not case:
+            raise NotFound("Case not found")
+        config = self.store.get_ai_config(with_secret=True)
+        if not config:
+            raise ValidationError("Model access is not configured")
+        selected = [value.strip() for value in files if value.strip()][:4]
+        if not selected:
+            selected = self.cases_text_files(case_id)[:4]
+        if not selected:
+            raise ValidationError("Select at least one text file")
+        excerpts: dict[str, str] = {}
+        hashes: dict[str, str] = {}
+        total = 0
+        for relative in selected:
+            original = read_text_file(self.cases.workspace(case_id), relative, limit=MAX_READ_BYTES)
+            text = original
+            if total + len(text) > 12_000:
+                text = text[: max(0, 12_000 - total)]
+            excerpts[relative] = text
+            hashes[relative] = __import__("hashlib").sha256(original.encode("utf-8")).hexdigest()
+            total += len(text)
+            if total >= 12_000:
+                break
+        fingerprint = config_fingerprint(
+            config["base_url"], config["model"], config["key_last4"], int(config["version"])
+        )
+        scope = {
+            "case_id": case_id,
+            "goal": goal.strip()[:500] or "Make the red test green with the smallest safe change.",
+            "files": list(excerpts),
+            "file_hashes": hashes,
+            "excerpts": excerpts,
+            "log": truncate(case["last_log"], 8_000),
+            "destination": {
+                "host": host_of(config["base_url"]),
+                "model": config["model"],
+                "protocol": "OpenAI-compatible chat/completions",
+            },
+            "sent_fields": ["case title", "test failure log", "selected file excerpts", "repair goal"],
+        }
+        now = now_iso()
+        task = self.store.create_task(
+            {
+                "id": f"task_{uuid.uuid4().hex[:12]}",
+                "case_id": case_id,
+                "status": "awaiting_confirmation",
+                "config_version": int(config["version"]),
+                "config_fingerprint": fingerprint,
+                "scope_json": json.dumps(scope, ensure_ascii=False),
+                "result_json": None,
+                "checkpoint_json": "{}",
+                "budget_calls": 4,
+                "calls_used": 0,
+                "attempts": 0,
+                "max_attempts": 2,
+                "lease_owner": None,
+                "lease_expires": None,
+                "cancel_requested": 0,
+                "error": None,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        return task
+
+    def cases_text_files(self, case_id: str) -> list[str]:
+        from patch_pilot.domain.rules import list_text_files
+
+        return list_text_files(self.cases.workspace(case_id))
+
+    def confirm(self, task_id: str) -> dict[str, Any]:
+        task = self.store.get_task(task_id)
+        if not task:
+            raise NotFound("Task not found")
+        config = self.store.get_ai_config(with_secret=True)
+        if not config:
+            raise ValidationError("Model access was removed after preview")
+        fingerprint = config_fingerprint(
+            config["base_url"], config["model"], config["key_last4"], int(config["version"])
+        )
+        if not self.store.confirm_task(task_id, int(config["version"]), fingerprint, now_iso()):
+            raise Conflict("Task is not awaiting confirmation, or the model configuration changed")
+        if self.start_workers:
+            threading.Thread(target=self.run_task, args=(task_id,), daemon=True).start()
+        return self.store.get_task(task_id) or {}
+
+    def cancel(self, task_id: str) -> None:
+        if not self.store.get_task(task_id):
+            raise NotFound("Task not found")
+        self.store.cancel_task(task_id, now_iso())
+
+    # Worker ---------------------------------------------------------------
+    def run_task(self, task_id: str) -> None:
+        owner = f"worker_{uuid.uuid4().hex[:8]}"
+        now = now_iso()
+        lease_until = _future()
+        if not self.store.claim_task(task_id, owner, now, lease_until):
+            return
+        task = self.store.get_task(task_id)
+        if not task:
+            return
+        try:
+            scope = task["scope"]
+            case = self.store.get_case(task["case_id"])
+            if not case:
+                raise NotFound("Case not found")
+            self._check_workspace(task["case_id"], scope)
+            trace: list[dict[str, Any]] = []
+            messages = self._initial_messages(scope)
+            final: dict[str, Any] | None = None
+            for step in range(4):
+                if self.store.is_cancelled(task_id):
+                    self.store.finish_task(task_id, "cancelled", result=None, error="Cancelled by the user", now=now_iso())
+                    return
+                config = self._current_config(task)
+                if not self.store.reserve_call(task_id, owner, now_iso(), _future()):
+                    break
+                raw = self.model.complete(config["base_url"], self._key(config), config["model"], messages)
+                data = self._parse(raw)
+                request = data.get("tool_request")
+                if request:
+                    observation = self._execute_tool(task["case_id"], request)
+                    trace.append(
+                        {
+                            "step": step + 1,
+                            "request": request,
+                            "observation": truncate(observation, 2_000),
+                            "next_action": str(data.get("next_action", ""))[:300],
+                        }
+                    )
+                    messages.append({"role": "assistant", "content": raw})
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "TOOL_OBSERVATION\n" + observation + "\nContinue with the JSON contract.",
+                        }
+                    )
+                    self.store.save_checkpoint(
+                        task_id,
+                        owner,
+                        {"trace": trace, "last_action": data.get("next_action", "")},
+                        now_iso(),
+                    )
+                    final = data
+                    continue
+                trace.append(
+                    {
+                        "step": step + 1,
+                        "request": None,
+                        "observation": "",
+                        "next_action": str(data.get("next_action", ""))[:300],
+                    }
+                )
+                final = data
+                break
+            if final is None:
+                self.store.finish_task(
+                    task_id, "partial", result={"tool_trace": trace, "needs_review": True},
+                    error="The task ended without a usable response", now=now_iso(),
+                )
+                return
+            result, status = self._finalize(task["case_id"], final, trace)
+            if self.store.is_cancelled(task_id):
+                status = "cancelled"
+            self.store.finish_task(task_id, status, result=result, error=result.get("error"), now=now_iso())
+        except ConfigurationChanged as exc:
+            self.store.finish_task(task_id, "failed", result=None, error=str(exc), now=now_iso())
+        except ModelFailure as exc:
+            self.store.finish_task(task_id, "failed", result=None, error=str(exc), now=now_iso())
+        except (ValidationError, Conflict, NotFound) as exc:
+            self.store.finish_task(task_id, "failed", result=None, error=str(exc), now=now_iso())
+        except Exception as exc:  # defensive: a local task must never leave a running row behind
+            self.store.finish_task(task_id, "failed", result=None, error=f"Task failed: {exc}", now=now_iso())
+
+    def run_sync(self, task_id: str) -> dict[str, Any]:
+        self.run_task(task_id)
+        return self.store.get_task(task_id) or {}
+
+    # Internal -------------------------------------------------------------
+    def _current_config(self, task: dict[str, Any]) -> dict[str, Any]:
+        config = self.store.get_ai_config(with_secret=True)
+        if not config:
+            raise ConfigurationChanged("The model configuration was removed during the task")
+        fingerprint = config_fingerprint(
+            config["base_url"], config["model"], config["key_last4"], int(config["version"])
+        )
+        if int(config["version"]) != int(task["config_version"]) or fingerprint != task["config_fingerprint"]:
+            raise ConfigurationChanged("Configuration changed during the task; no further calls were made")
+        return config
+
+    def _key(self, config: dict[str, Any]) -> str:
+        return self.secrets.decrypt(str(config["key_ciphertext"]))
+
+    def _check_workspace(self, case_id: str, scope: dict[str, Any]) -> None:
+        import hashlib
+
+        for relative, expected in scope.get("file_hashes", {}).items():
+            text = read_text_file(self.cases.workspace(case_id), relative, limit=MAX_READ_BYTES)
+            actual = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            if actual != expected:
+                raise Conflict("A selected file changed after preview; start a new preview")
+
+    def _initial_messages(self, scope: dict[str, Any]) -> list[dict]:
+        blocks = [
+            f"Case: {scope['case_id']}",
+            f"Goal: {scope['goal']}",
+            f"Failure log:\n{scope['log']}",
+            "Selected files:",
+        ]
+        for relative, text in scope.get("excerpts", {}).items():
+            blocks.append(f"--- {relative} ---\n{text}")
+        return [
+            {"role": "system", "content": SYSTEM_PROMPT + "\nTools: " + json.dumps(TOOL_SCHEMA)},
+            {"role": "user", "content": "\n\n".join(blocks)},
+        ]
+
+    @staticmethod
+    def _parse(raw: str) -> dict[str, Any]:
+        text = raw.strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:json)?\s*", "", text)
+            text = re.sub(r"\s*```$", "", text)
+        try:
+            data = json.loads(text)
+        except ValueError as exc:
+            raise ModelFailure("Model output did not match the repair schema", category="json") from exc
+        if not isinstance(data, dict):
+            raise ModelFailure("Model output must be one JSON object", category="json")
+        return data
+
+    def _execute_tool(self, case_id: str, request: Any) -> str:
+        workspace = self.cases.workspace(case_id)
+        if not isinstance(request, dict) or not isinstance(request.get("name"), str):
+            return "TOOL_ERROR: tool request must contain a name"
+        name = request["name"]
+        arguments = request.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return "TOOL_ERROR: arguments must be an object"
+        try:
+            if name == "list_files":
+                from patch_pilot.domain.rules import list_text_files
+
+                return json.dumps(list_text_files(workspace)[:200])
+            if name == "read_file":
+                relative = str(arguments.get("path", ""))
+                start = max(1, int(arguments.get("start", 1)))
+                end = min(start + 79, int(arguments.get("end", start + 79)))
+                text = read_text_file(workspace, relative, limit=200_000)
+                lines = text.splitlines()
+                return "\n".join(f"{number}: {lines[number - 1]}" for number in range(start, min(end, len(lines)) + 1))
+            if name == "search_text":
+                query = str(arguments.get("query", "")).strip()
+                if not query or len(query) > 120:
+                    return "TOOL_ERROR: query must be 1-120 characters"
+                root = workspace
+                if arguments.get("path"):
+                    root = resolve_under(workspace, str(arguments["path"]))
+                matches: list[str] = []
+                for path in sorted(root.rglob("*.py")):
+                    if ".git" in path.parts:
+                        continue
+                    try:
+                        lines = path.read_text(encoding="utf-8").splitlines()
+                    except (OSError, UnicodeDecodeError):
+                        continue
+                    for number, line in enumerate(lines, 1):
+                        if query.lower() in line.lower():
+                            matches.append(f"{path.relative_to(workspace).as_posix()}:{number}: {line.strip()}")
+                            if len(matches) >= 40:
+                                return "\n".join(matches)
+                return "\n".join(matches) if matches else "No matches"
+        except (ValidationError, ValueError, OSError) as exc:
+            message = str(exc)
+            if "File not found" in message:
+                return "MISSING_FILE: " + message
+            return "TOOL_ERROR: " + message
+        return f"TOOL_ERROR: tool {name} is not registered"
+
+    def _finalize(
+        self, case_id: str, data: dict[str, Any], trace: list[dict[str, Any]]
+    ) -> tuple[dict[str, Any], str]:
+        judgment = data.get("judgment") if isinstance(data.get("judgment"), dict) else {}
+        evidence = judgment.get("evidence") if isinstance(judgment.get("evidence"), list) else []
+        checked, problems = check_evidence(self.cases.workspace(case_id), evidence)
+        try:
+            confidence = max(0.0, min(1.0, float(judgment.get("confidence", 0))))
+        except (TypeError, ValueError):
+            confidence = 0.0
+            problems.append("Confidence was not a number")
+        normalized_judgment = {
+            "root_cause": str(judgment.get("root_cause", ""))[:500],
+            "severity": str(judgment.get("severity", "medium")),
+            "confidence": confidence,
+            "evidence": checked,
+        }
+        explanation = str(data.get("explanation", ""))[:4_000]
+        patch = str(data.get("patch", ""))[:60_000]
+        patch_check: dict[str, Any] = {"ok": False, "detail": "No patch was proposed"}
+        if patch.strip():
+            try:
+                validate_patch(patch)
+                ok, detail = self.cases.check_patch(case_id, patch)
+                patch_check = {"ok": ok, "detail": truncate(detail, 1_500)}
+                if not ok:
+                    problems.append("git apply --check failed")
+            except ValidationError as exc:
+                patch_check = {"ok": False, "detail": str(exc)}
+                problems.append(str(exc))
+        needs_review = bool(data.get("needs_review")) or bool(problems) or not patch.strip() or not patch_check["ok"]
+        result = {
+            "judgment": normalized_judgment,
+            "explanation": explanation,
+            "patch": patch,
+            "patch_check": patch_check,
+            "tool_trace": trace,
+            "needs_review": needs_review,
+            "confidence": confidence,
+            "problems": problems,
+        }
+        if not explanation and not normalized_judgment["root_cause"]:
+            return {**result, "needs_review": True, "error": "The model did not return a judgement"}, "failed"
+        if not patch.strip() or not patch_check["ok"]:
+            return {**result, "error": "A usable patch was not produced"}, "partial"
+        return result, "succeeded"

@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Settings — Patch Pilot{% endblock %}
+{% block content %}
+<section class="section-head">
+  <div><p class="kicker">BAY SETTINGS / LOCAL</p><h1>Settings</h1><p class="lede">Only settings that are connected to real behavior appear here.</p></div>
+</section>
+
+<div class="two-col">
+  <form class="form-card" method="post" action="/app/settings">
+    <fieldset>
+      <legend>Default export</legend>
+      <label class="radio-card {% if settings.export_format == 'markdown' %}selected{% endif %}">
+        <input type="radio" name="export_format" value="markdown" {% if settings.export_format == 'markdown' %}checked{% endif %}>
+        <span><strong>Markdown record</strong><small>Human-readable failure, diff, and verification.</small></span>
+      </label>
+      <label class="radio-card {% if settings.export_format == 'json' %}selected{% endif %}">
+        <input type="radio" name="export_format" value="json" {% if settings.export_format == 'json' %}checked{% endif %}>
+        <span><strong>JSON record</strong><small>Structured case, attempts, tasks, and diff for automation.</small></span>
+      </label>
+    </fieldset>
+    <div class="form-actions"><button class="button primary" type="submit">Save settings</button></div>
+  </form>
+
+  <aside class="side-notes">
+    <h2>Workspace facts</h2>
+    <dl class="fact-list">
+      <div><dt>Data directory</dt><dd><code>{{ data_dir }}</code></dd></div>
+      <div><dt>SQLite size</dt><dd>{{ db_size }} bytes</dd></div>
+      <div><dt>Fixed test</dt><dd><code>{{ test_command }}</code></dd></div>
+      <div><dt>Model access</dt><dd>{% if ai_ready %}<span class="badge ok">configured</span>{% else %}<span class="badge muted">off</span>{% endif %}</dd></div>
+    </dl>
+    <a class="button secondary" href="/app/settings/ai">Model access</a>
+  </aside>
+</div>
+
+<section class="boundary-note">
+  <h2>Data and deletion</h2>
+  <p>Cases live in <code>{{ data_dir }}/cases</code>. The SQLite database and the encryption key are separate files in the same directory. Deleting a case directory removes its copied workspace; deleting the database removes the records. Patch Pilot does not upload either file.</p>
+</section>
+{% endblock %}

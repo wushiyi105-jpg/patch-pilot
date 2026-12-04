@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Patch Pilot{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to workbench</a>
+  <header class="site-head">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true">PP</span>
+      <span class="brand-text"><strong>PATCH PILOT</strong><small>LOCAL REPAIR BAY / 01</small></span>
+    </a>
+    <nav class="main-nav" aria-label="Main navigation">
+      <a href="/app" class="{% if request.url.path == '/app' %}active{% endif %}">Queue</a>
+      <a href="/app/cases/new" class="{% if request.url.path == '/app/cases/new' %}active{% endif %}">New case</a>
+      <a href="/help" class="{% if request.url.path == '/help' %}active{% endif %}">Help</a>
+      <a href="/app/me" class="{% if request.url.path == '/app/me' %}active{% endif %}">Pilot</a>
+    </nav>
+    <span class="local-chip"><span class="dot"></span> LOCAL ONLY</span>
+  </header>
+
+  <main id="main" class="page">
+    {% if request.query_params.get('error') %}
+      <div class="notice bad" role="alert"><strong>Action stopped.</strong> {{ request.query_params.get('error') }}</div>
+    {% endif %}
+    {% if request.query_params.get('verified') %}
+      <div class="notice ok" role="status"><strong>Connection replied.</strong> The saved endpoint answered a one-word check. This is not a quality result.</div>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="site-foot">
+    <span>Patch Pilot 0.1.0</span>
+    <span>Copied workspaces · fixed pytest · reviewed diffs</span>
+    <span><a href="/app/settings">Settings</a></span>
+  </footer>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

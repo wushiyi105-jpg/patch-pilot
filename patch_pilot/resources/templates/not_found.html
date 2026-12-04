@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Not found — Patch Pilot{% endblock %}
+{% block content %}
+<section class="empty-state">
+  <span class="empty-mark">404</span>
+  <h1>{{ message or "That object is not in the bay" }}</h1>
+  <p>The case or task may have been removed, or the link may belong to another local data directory.</p>
+  <a class="button primary" href="/app">Open the case queue</a>
+</section>
+{% endblock %}

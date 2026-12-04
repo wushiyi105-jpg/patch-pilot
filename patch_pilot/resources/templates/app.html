@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Case queue — Patch Pilot{% endblock %}
+{% block content %}
+<section class="section-head">
+  <div>
+    <p class="kicker">REPAIR BAY / CASE QUEUE</p>
+    <h1>Open cases</h1>
+    <p class="lede">The newest case is first. A case strip keeps the test state, the patch state, and the last verification in one line.</p>
+  </div>
+  <a class="button primary" href="/app/cases/new">New case</a>
+</section>
+
+<section class="stat-row" aria-label="Case counts">
+  <div class="stat"><span class="stat-label">Cases</span><strong>{{ stats.cases }}</strong></div>
+  <div class="stat"><span class="stat-label">Red</span><strong class="red">{{ stats.red }}</strong></div>
+  <div class="stat"><span class="stat-label">Verified</span><strong class="green">{{ stats.verified }}</strong></div>
+  <div class="stat"><span class="stat-label">Model</span><strong>{{ "READY" if ai_ready else "OFF" }}</strong></div>
+</section>
+
+{% if cases %}
+<section class="case-list" aria-label="Cases">
+  {% for item in cases %}
+  <a class="case-strip" href="/app/cases/{{ item.id }}">
+    <span class="case-no">{{ "%02d"|format(loop.index) }}</span>
+    <span class="case-main">
+      <strong>{{ item.title }}</strong>
+      <small>{{ item.id }} · {{ item.source_kind }} · updated {{ item.updated_at|short_dt }}</small>
+    </span>
+    <span class="case-summary">{{ item.last_log|pytest_summary }}</span>
+    <span class="badge {{ item.status|status_class }}">{{ item.status|status_label }}</span>
+    <span class="case-arrow" aria-hidden="true">↗</span>
+  </a>
+  {% endfor %}
+</section>
+{% else %}
+<section class="empty-state">
+  <span class="empty-mark">00</span>
+  <h2>No cases in the bay</h2>
+  <p>Start with the built-in cart threshold. It leaves one test red and one green, so you can see the bench with real output.</p>
+  <a class="button primary" href="/app/cases/new">Open the sample case</a>
+</section>
+{% endif %}
+
+<section class="split-callout">
+  <div>
+    <p class="kicker">WORKBENCH</p>
+    <h2>Failure left. Diff right.</h2>
+    <p>Open a case to compare the traceback with the working-tree diff. The apply form is below the panes; it never runs from the model result automatically.</p>
+  </div>
+  <div class="mini-trace" aria-label="Workflow">
+    <span>IMPORT</span><i></i><span>READ LOG</span><i></i><span>DRAFT</span><i></i><span>CHECK</span><i></i><span>VERIFY</span>
+  </div>
+</section>
+{% endblock %}

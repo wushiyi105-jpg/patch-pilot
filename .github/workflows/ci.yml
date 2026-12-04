@@ -1,0 +1,91 @@
+name: patch-pilot-ci
+
+on:
+  push:
+    branches: ["codex/initial-build"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  source-map:
+    name: source-map (${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked --extra dev
+      - run: uv run ruff check patch_pilot tests
+      - run: uv run pytest -q --junitxml=junit-${{ matrix.python }}.xml
+      - name: Upload JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-${{ matrix.python }}
+          path: junit-${{ matrix.python }}.xml
+          if-no-files-found: warn
+
+  wheel:
+    name: wheel outside source
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --extra dev
+      - run: uv build
+      - name: Install wheel into a clean directory
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install --quiet dist/*.whl pytest
+          mkdir -p "$RUNNER_TEMP/empty"
+      - name: Start installed wheel outside the source tree
+        env:
+          PATCH_PILOT_DATA_DIR: ${{ runner.temp }}/empty/data
+          PATCH_PILOT_PORT: "8766"
+        run: |
+          cd "$RUNNER_TEMP/empty"
+          "$RUNNER_TEMP/wheel-venv/bin/patch-pilot" init
+          "$RUNNER_TEMP/wheel-venv/bin/patch-pilot" sample
+          "$RUNNER_TEMP/wheel-venv/bin/patch-pilot" serve --port 8766 > "$RUNNER_TEMP/server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/server.pid"
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8766/health > /dev/null; then break; fi
+            sleep 1
+          done
+          test -f "$PATCH_PILOT_DATA_DIR/patch_pilot.sqlite3"
+          test -f "$PATCH_PILOT_DATA_DIR/secret.key"
+          curl -fsS http://127.0.0.1:8766/health
+          curl -fsS http://127.0.0.1:8766/ > /dev/null
+          curl -fsS http://127.0.0.1:8766/app/cases/new > /dev/null
+          curl -fsS http://127.0.0.1:8766/static/app.css > /dev/null
+          kill "$(cat "$RUNNER_TEMP/server.pid")"
+      - name: Show server log on failure
+        if: failure()
+        run: cat "$RUNNER_TEMP/server.log" || true
+
+  ui-evidence:
+    name: ui-evidence
+    runs-on: ubuntu-latest
+    needs: source-map
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --extra dev
+      - run: uv run playwright install --with-deps chromium
+      - run: uv run python scripts/ui_evidence.py
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-evidence
+          path: artifacts/ui/*.png
+          if-no-files-found: warn

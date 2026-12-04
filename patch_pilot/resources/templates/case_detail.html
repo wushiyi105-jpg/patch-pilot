@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}{{ case.title }} — Patch Pilot{% endblock %}
+{% block content %}
+<section class="case-head">
+  <div class="case-ident">
+    <span class="case-big">{{ case.id[-4:] }}</span>
+    <div>
+      <p class="kicker">{{ case.source_kind|upper }} / {{ case.id }}</p>
+      <h1>{{ case.title }}</h1>
+      <p class="case-sub">{{ file_count }} files in copied workspace · fixed command <code>{{ test_command }}</code></p>
+    </div>
+  </div>
+  <div class="case-actions">
+    <span class="badge {{ case.status|status_class }}">{{ case.status|status_label }}</span>
+    <form method="post" action="/app/cases/{{ case.id }}/run"><button class="button secondary" type="submit">Run isolated tests</button></form>
+    <a class="button primary" href="/app/cases/{{ case.id }}/assistant">Generate patch</a>
+  </div>
+</section>
+
+{% if request.query_params.get('attempt') %}
+<div class="notice {% if case.status == 'verified' %}ok{% else %}warn{% endif %}" role="status">
+  <strong>Attempt recorded.</strong> {{ case.status|status_label }}. The log and patch are in the attempt rail below.
+</div>
+{% endif %}
+
+<div class="bench">
+  <section class="pane failure-pane" aria-labelledby="failure-title">
+    <div class="pane-head">
+      <div><span class="pane-index">01</span><h2 id="failure-title">Failure log</h2></div>
+      <span class="badge {{ case.status|status_class }}">{{ case.last_log|pytest_summary }}</span>
+    </div>
+    <div class="pane-note">Latest run · {{ case.updated_at|short_dt }} · copied workspace</div>
+    <pre class="code log">{{ case.last_log or "No run has completed yet." }}</pre>
+  </section>
+
+  <section class="pane diff-pane" aria-labelledby="diff-title">
+    <div class="pane-head">
+      <div><span class="pane-index">02</span><h2 id="diff-title">Working-tree diff</h2></div>
+      <span class="muted">git diff --no-color</span>
+    </div>
+    <div class="pane-note">Applied changes stay uncommitted so the diff is inspectable.</div>
+    <pre class="code diff">{{ diff }}</pre>
+  </section>
+</div>
+
+<section class="apply-card" aria-labelledby="apply-title">
+  <div>
+    <p class="kicker">PATCH GATE / EXPLICIT ACTION</p>
+    <h2 id="apply-title">Check and apply a diff</h2>
+    <p>Paste or edit a unified diff. The product runs <code>git apply --check</code> first, then applies and reruns the fixed test. A failed check leaves the workspace untouched.</p>
+  </div>
+  <form method="post" action="/app/cases/{{ case.id }}/apply" class="patch-form">
+    <label class="field">
+      <span>Unified diff</span>
+      <textarea name="patch" rows="14" spellcheck="false" placeholder="diff --git a/cart.py b/cart.py&#10;--- a/cart.py&#10;+++ b/cart.py">{{ case.patch_text }}</textarea>
+    </label>
+    <div class="form-actions">
+      <button class="button primary" type="submit">Check and apply</button>
+      <button class="button ghost" type="submit" formaction="/app/cases/{{ case.id }}/reset">Reset workspace</button>
+    </div>
+  </form>
+</section>
+
+<section class="attempt-rail" aria-labelledby="attempts-title">
+  <div class="section-head compact">
+    <div><p class="kicker">SORTIE LOG</p><h2 id="attempts-title">Attempts</h2></div>
+    <span class="muted">{{ attempts|length }} recorded</span>
+  </div>
+  {% if attempts %}
+  <div class="attempt-list">
+    {% for attempt in attempts %}
+    <details class="attempt" {% if loop.first %}open{% endif %}>
+      <summary>
+        <span class="attempt-time">{{ attempt.created_at|short_dt }}</span>
+        <span class="badge {{ attempt.status|status_class }}">{{ attempt.status|status_label }}</span>
+        <span class="attempt-files">{{ attempt.patch_text.split('\n')[0][:80] }}</span>
+        <span class="attempt-toggle">open log</span>
+      </summary>
+      <div class="attempt-body">
+        <pre class="code diff">{{ attempt.patch_text }}</pre>
+        <pre class="code log">{{ attempt.log }}</pre>
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="empty-inline">No patch has been applied yet. A draft from the assistant lands here only after you check and apply it.</p>
+  {% endif %}
+</section>
+
+<section class="task-strip">
+  <div><p class="kicker">MODEL TASKS</p><h2>Repair drafts</h2></div>
+  <div class="task-links">
+    {% for task in tasks %}
+      <a href="/app/tasks/{{ task.id }}" class="task-pill"><span class="badge {{ task.status|status_class }}">{{ task.status|status_label }}</span><small>{{ task.created_at|short_dt }}</small></a>
+    {% else %}
+      <span class="muted">No model task yet. The manual patch form above works without a key.</span>
+    {% endfor %}
+  </div>
+  <a class="text-link" href="/app/cases/{{ case.id }}/export?format=markdown">Export Markdown record →</a>
+</section>
+
+<details class="context-drawer">
+  <summary>Case context and workspace boundary</summary>
+  <dl>
+    <div><dt>Source</dt><dd>{{ case.source_ref }}</dd></div>
+    <div><dt>Workspace</dt><dd>private copy / {{ case.workspace }}</dd></div>
+    <div><dt>Created</dt><dd>{{ case.created_at|short_dt }}</dd></div>
+    <div><dt>Files</dt><dd>{% for file in files[:10] %}{{ file }}{% if not loop.last %}, {% endif %}{% else %}no text files{% endfor %}</dd></div>
+  </dl>
+</details>
+{% endblock %}

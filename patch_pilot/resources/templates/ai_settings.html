@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Model access — Patch Pilot{% endblock %}
+{% block content %}
+<section class="section-head">
+  <div><p class="kicker">BYOK / OPENAI-COMPATIBLE</p><h1>Model access</h1><p class="lede">Patch Pilot sends requests only after you confirm a task. Saving a key does not contact the endpoint; the test button is a separate, explicit check.</p></div>
+  <a class="text-link" href="/app/settings">← Settings</a>
+</section>
+
+{% if error %}<div class="notice bad" role="alert"><strong>Could not save.</strong> {{ error }}</div>{% endif %}
+
+<div class="two-col">
+  <form class="form-card" method="post" action="/app/settings/ai">
+    <label class="field"><span>API Base URL</span><input type="url" name="base_url" required placeholder="https://api.example.com/v1" value="{{ ai_config.base_url if ai_config else '' }}"></label>
+    <label class="field"><span>Model</span><input type="text" name="model" required placeholder="example-model" value="{{ ai_config.model if ai_config else '' }}"></label>
+    <label class="field"><span>API key <small>{% if ai_config %}leave blank to keep the saved key{% else %}required{% endif %}</small></span><input type="password" name="api_key" autocomplete="new-password" placeholder="{% if ai_config %}•••• {{ ai_config.key_last4 }}{% else %}sk-...{% endif %}"></label>
+    <p class="hint">The key is encrypted with a local Fernet key and never returned by an endpoint. The page only shows the last four characters.</p>
+    <div class="form-actions"><button class="button primary" type="submit">Save configuration</button></div>
+  </form>
+
+  <aside class="side-notes">
+    <h2>Current state</h2>
+    {% if ai_config %}
+      <dl class="fact-list">
+        <div><dt>Status</dt><dd><span class="badge ok">saved</span></dd></div>
+        <div><dt>Endpoint</dt><dd><code>{{ ai_config.base_url }}</code></dd></div>
+        <div><dt>Model</dt><dd>{{ ai_config.model }}</dd></div>
+        <div><dt>Key</dt><dd>•••• {{ ai_config.key_last4 }}</dd></div>
+        <div><dt>Config version</dt><dd>{{ ai_config.version }}</dd></div>
+      </dl>
+      <p class="muted">Saved is not the same as verified. Press test only when you want one outbound check.</p>
+      <div class="form-actions">
+        <form method="post" action="/app/settings/ai/test"><button class="button secondary" type="submit">Test connection</button></form>
+        <form method="post" action="/app/settings/ai/delete"><button class="button ghost" type="submit">Delete key</button></form>
+      </div>
+    {% else %}
+      <p class="muted">No endpoint is configured. Manual patch editing and verification still work.</p>
+      <span class="badge muted">off</span>
+    {% endif %}
+    <div class="boundary-note small"><h3>What is sent</h3><p>Only the failure log and selected file excerpts for a confirmed task. The key, database, encryption key, and unselected files stay local.</p></div>
+  </aside>
+</div>
+{% endblock %}
