@@ -222,6 +222,7 @@ def create_app(
             "assistant.html",
             case=case,
             files=list_text_files(cases.workspace(case_id)),
+            default_files=[file for file in list_text_files(cases.workspace(case_id)) if file.endswith(".py")][:4],
             tasks=store.list_tasks(case_id),
             active_task=store.active_task(case_id),
         )

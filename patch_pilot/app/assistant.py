@@ -92,7 +92,8 @@ class AssistantService:
             raise ValidationError("Model access is not configured")
         selected = [value.strip() for value in files if value.strip()][:4]
         if not selected:
-            selected = self.cases_text_files(case_id)[:4]
+            available = self.cases_text_files(case_id)
+            selected = ([value for value in available if value.endswith(".py")] or available)[:4]
         if not selected:
             raise ValidationError("Select at least one text file")
         excerpts: dict[str, str] = {}

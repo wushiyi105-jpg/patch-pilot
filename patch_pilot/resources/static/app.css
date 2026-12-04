@@ -184,9 +184,9 @@ code, pre { font-family: var(--mono); }
 }
 .board-foot { border-top: 1px solid #5b5548; border-bottom: 0; color: #bdb4a2; }
 .board-split { display: grid; grid-template-columns: 1fr 1fr; }
-.board-pane { padding: 14px; border-right: 1px solid #5b5548; min-width: 0; }
+.board-pane { padding: 14px; border-right: 1px solid #5b5548; min-width: 0; overflow: hidden; }
 .board-pane:last-child { border-right: 0; }
-.board-pane pre, .hero-board pre { margin: 8px 0 0; font: 11px/1.65 var(--mono); white-space: pre-wrap; color: #efe6d4; }
+.board-pane pre, .hero-board pre { margin: 8px 0 0; font: 11px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: #efe6d4; }
 .pane-label { color: #bdb4a2; font: 700 9px/1 var(--mono); letter-spacing: 0.12em; }
 .board-pane .red { color: #ff9f8a; }
 .board-pane .green { color: #8fe0b1; }

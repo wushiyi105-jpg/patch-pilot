@@ -28,7 +28,7 @@
       <legend>Files sent to the model <small>up to 4, 12,000 characters total</small></legend>
       {% for file in files[:20] %}
       <label class="file-row">
-        <input type="checkbox" name="files" value="{{ file }}" {% if loop.index <= 4 %}checked{% endif %}>
+        <input type="checkbox" name="files" value="{{ file }}" {% if file in default_files %}checked{% endif %}>
         <span>{{ file }}</span>
       </label>
       {% else %}
