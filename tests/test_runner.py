@@ -2,7 +2,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from patch_pilot.adapters.runner import PytestRunner
+from patch_pilot.adapters.runner import PytestRunner, _build_env
+
+
+def test_build_env_keeps_windows_system_root_and_drops_secrets(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("WINDIR", r"C:\Windows")
+    monkeypatch.setenv("OPENAI_API_KEY", "must-not-leak")
+    env = _build_env(tmp_path, str(tmp_path))
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert env["WINDIR"] == r"C:\Windows"
+    assert "OPENAI_API_KEY" not in env
 
 
 def test_runner_reports_red_then_green(tmp_path: Path) -> None:

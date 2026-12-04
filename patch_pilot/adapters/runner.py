@@ -17,6 +17,27 @@ FIXED_COMMAND = "python -m pytest -q"
 MAX_SECONDS = 30
 
 
+def _build_env(root: Path, tmp: str) -> dict[str, str]:
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONPATH": str(root),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "HOME": tmp,
+        "TMPDIR": tmp,
+        "TEMP": tmp,
+        "TMP": tmp,
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+    }
+    # Windows needs these to resolve system DLLs when pytest imports plugins.
+    for name in ("SYSTEMROOT", "WINDIR"):
+        value = os.environ.get(name)
+        if value:
+            env[name] = value
+    return env
+
+
 class PytestRunner:
     def run(self, workspace: str, command: str) -> RunResult:
         if command.strip() != FIXED_COMMAND:
@@ -26,18 +47,7 @@ class PytestRunner:
             raise ValidationError("Case workspace is missing")
         started = time.monotonic()
         with tempfile.TemporaryDirectory(prefix="patch-pilot-run-") as tmp:
-            env = {
-                "PATH": os.environ.get("PATH", ""),
-                "PYTHONPATH": str(root),
-                "PYTHONDONTWRITEBYTECODE": "1",
-                "PYTHONIOENCODING": "utf-8",
-                "HOME": tmp,
-                "TMPDIR": tmp,
-                "TEMP": tmp,
-                "TMP": tmp,
-                "LANG": "C.UTF-8",
-                "LC_ALL": "C.UTF-8",
-            }
+            env = _build_env(root, tmp)
             try:
                 completed = subprocess.run(
                     [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
