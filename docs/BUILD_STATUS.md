@@ -5,9 +5,12 @@ Version 0.1.0 · release candidate with green remote CI. This is not a commercia
 ## Verified
 
 - Repository: `https://github.com/wushiyi105-jpg/patch-pilot`, branch `codex/initial-build`, not a fork.
-- Last code commit: `f6e39688074d16670c10844d9d81107f31c6d45b`.
-- Remote CI: [run 47374538765](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47374538765), four jobs, all successful.
-- Python 3.10 and 3.12: 28 tests each, 0 failures, 0 errors, 0 skipped.
+- Last code commit: `5b68ffa74da20c77fa74887ab6abb5a4d7ce7060`.
+- Remote CI: [run 47376007325](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47376007325), four jobs, all successful.
+- Python 3.10 and 3.12: 29 tests each, 0 failures, 0 errors, 0 skipped.
+- Local Windows 3.12: 29 tests passed. The runner keeps `SYSTEMROOT` and `WINDIR` in its sanitized
+  environment; without them, pytest plugin imports fail on Windows before the case test can run. A
+  regression test also asserts that an API key in the parent environment is not copied.
 - Wheel job: build, install into a clean directory outside the source tree, initialize the database,
   create the sample case, start the server, and fetch `/health`, `/`, `/app/cases/new`, and
   `/static/app.css`.

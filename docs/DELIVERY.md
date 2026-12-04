@@ -8,8 +8,8 @@ proved from what still needs a human or a real model.
 - Product: Patch Pilot 0.1.0
 - Repository: `https://github.com/wushiyi105-jpg/patch-pilot`
 - Branch: `codex/initial-build`
-- Last code commit: `f6e39688074d16670c10844d9d81107f31c6d45b`
-- Remote CI: [run 47374538765](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47374538765)
+- Last code commit: `5b68ffa74da20c77fa74887ab6abb5a4d7ce7060`
+- Remote CI: [run 47376007325](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47376007325)
 - Licence: MIT
 - Author: 罗之之 / 15071889700
 
@@ -30,23 +30,23 @@ proved from what still needs a human or a real model.
 
 | Job | Result | Evidence |
 | --- | --- | --- |
-| `source-map (3.10)` | success | 28 tests, 0 failures, 0 errors |
-| `source-map (3.12)` | success | 28 tests, 0 failures, 0 errors |
+| `source-map (3.10)` | success | 29 tests, 0 failures, 0 errors |
+| `source-map (3.12)` | success | 29 tests, 0 failures, 0 errors |
 | `wheel outside source` | success | build, clean install, init, sample, server, four HTTP paths |
 | `ui-evidence` | success | Chromium flow and eight screenshots |
 
-Artifact IDs on run `47374538765`:
+Artifact IDs on run `47376007325`:
 
-- `junit-3.10`: `15859278743`
-- `junit-3.12`: `15860482356`
-- `ui-evidence`: `15859403722`
+- `junit-3.10`: `15861052034`
+- `junit-3.12`: `15861002144`
+- `ui-evidence`: `15861689043`
 
 The browser job uses a deterministic fake model. The only real network target in a user run is the model
 endpoint the user configures; no key is shipped and CI sends no third-party request.
 
 ## Screenshots
 
-All eight files come from the `ui-evidence` artifact of run `47374538765`:
+All eight files come from the `ui-evidence` artifact of run `47376007325`:
 
 1. `01-landing-1280.png` — landing page, 1280 wide.
 2. `02-case-bench-1280.png` — failure log and diff bench, 1280 wide.
