@@ -1,8 +1,14 @@
 # Patch Pilot
 
+[![CI](https://github.com/wushiyi105-jpg/patch-pilot/actions/workflows/ci.yml/badge.svg?branch=codex/initial-build)](https://github.com/wushiyi105-jpg/patch-pilot/actions/workflows/ci.yml)
+
 Patch Pilot is a local workbench for one narrow job: take a small Python repository with one red test,
 turn the failure into a reviewable unified diff, apply that diff to a throwaway copy, and keep the
 verification log beside the patch.
+
+Version 0.1.0 is a release candidate with green remote CI on the last code commit; real model quality and
+real-user retention are not verified. See [build status](docs/BUILD_STATUS.md) and
+[delivery record](docs/DELIVERY.md).
 
 It is not a general autonomous coding agent. It does not clone arbitrary repositories, execute an
 arbitrary shell command, or send a patch anywhere. A case is a copied workspace under the product's own
@@ -61,3 +67,4 @@ evidence validation, tool feedback branch, patch storage, and failure recovery.
 - [Dependencies](docs/DEPENDENCIES.md)
 - [References and licence notes](docs/REFERENCES.md)
 - [Build status](docs/BUILD_STATUS.md)
+- [Delivery record](docs/DELIVERY.md)

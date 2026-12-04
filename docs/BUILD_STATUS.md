@@ -1,25 +1,34 @@
 # Build status
 
-Version 0.1.0 · local candidate, not yet accepted by Codex.
+Version 0.1.0 · release candidate with green remote CI. This is not a commercial acceptance record.
 
-## Implemented
+## Verified
 
-- Managed case workspace with sample and local text-folder import.
-- Fixed pytest verification in a copied workspace with timeout and sanitized environment.
-- Two-pane workbench, patch check/apply gate, attempt history, Markdown/JSON export.
-- Local identity and settings; encrypted BYOK configuration.
-- Four AI capabilities through one `repair_case` task: judge, explain, generate, plan with read-only tools.
-- Alembic migration from an empty database.
-- CI workflow for Python 3.10/3.12, migration, wheel installation outside the source tree, HTTP health
-  checks, simulated model task, and browser screenshots.
+- Repository: `https://github.com/wushiyi105-jpg/patch-pilot`, branch `codex/initial-build`, not a fork.
+- Last code commit: `f6e39688074d16670c10844d9d81107f31c6d45b`.
+- Remote CI: [run 47374538765](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47374538765), four jobs, all successful.
+- Python 3.10 and 3.12: 28 tests each, 0 failures, 0 errors, 0 skipped.
+- Wheel job: build, install into a clean directory outside the source tree, initialize the database,
+  create the sample case, start the server, and fetch `/health`, `/`, `/app/cases/new`, and
+  `/static/app.css`.
+- Browser job: real Chromium through Playwright; create the sample, save BYOK settings, preview,
+  confirm, wait for the simulated model task, and capture eight screenshots at desktop and phone widths.
+- Earlier failure [run 47372477093](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47372477093)
+  caught a real status bug: invalid evidence still reported `succeeded`. Commit `18fca44` now returns
+  `partial`, and the regression is covered by `tests/test_ai.py::test_bad_evidence_becomes_partial`.
+
+The `v0.1.0` tag is applied to the documentation commit containing this file. The last code change is the
+commit above; the tag commit changes documentation only and has its own CI run. The repository Releases
+page holds the exact tag SHA and release notes.
 
 ## Not yet verified
 
-- Real model quality, latency, or provider compatibility. The user must supply a key.
-- Real user trial and retention. No such claim is made.
-- Windows-specific file permissions beyond the local test environment.
+- Real model quality, latency, or provider compatibility. CI uses a deterministic fake model and makes no
+  third-party request. A real key and endpoint have not been exercised.
+- Real user trial, willingness to pay, or retention. No such claim is made.
+- Windows-specific file permissions beyond the local development environment.
 
 ## Next action
 
-Run the remote CI on the first pushed commit, verify the migration and wheel steps, then record the exact
-SHA and run URL in `TASKS.md` and `CURRENT_WORK.md`.
+Codex review and a real BYOK trial on a small repository. Any product change after this point should use a
+new version number; do not move `v0.1.0`.
