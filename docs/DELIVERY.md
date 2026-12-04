@@ -26,9 +26,17 @@ from what still needs a human or a real model.
 
 ## CI evidence
 
-Exact commit SHA, workflow run, JUnit counts, and artifact IDs are recorded in
-`reviews/patch-pilot-v0.1.0-20261205/DOUBAO_FIX_REPORT.md` after the remote run completes. Do not treat
-this candidate as accepted before that evidence exists.
+- Code commit: `4b8369dd4b8a465ee94a4b1f78835c079a93ff58`
+- Workflow run: `47391947640` (source-map 3.10, source-map 3.12, wheel outside source, ui-evidence
+  all succeeded)
+- Artifacts: `junit-3.10` `15870571640`, `junit-3.12` `15870051864`, `ui-evidence` `15871545837`
+- Local gate: `ruff` clean; `pytest -q` 46 passed on Windows 3.12.
+- Clean wheel install outside the source tree: `init`, `sample`, `/health`, `/app/cases/new`, and
+  `/static/app.css` returned successfully.
+
+Exact evidence and limits are also recorded in
+`reviews/patch-pilot-v0.1.0-20261205/DOUBAO_FIX_REPORT.md`. Do not treat this candidate as accepted
+before Codex re-review.
 
 ## Limits
 

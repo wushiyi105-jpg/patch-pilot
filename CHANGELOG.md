@@ -18,6 +18,8 @@
   red → preview → tool observation → draft → apply → green → export → reset.
 - PP7: reset restores the recorded baseline status/log, untracked new files appear in diff/export, and
   initial failure versus latest verification are separate sections. Attempt history survives reset.
+- Pinned FastAPI `<0.166` and OpenTelemetry API `<1.46` so a clean wheel install does not resolve the
+  incompatible telemetry logger signature.
 - Removed the invented `15071889700@163.com` author email; the delivery record keeps the real contact.
 
 ## 0.1.0 — 2026-12-04
