@@ -408,4 +408,6 @@ class AssistantService:
             return {**result, "needs_review": True, "error": "The model did not return a judgement"}, "failed"
         if not patch.strip() or not patch_check["ok"]:
             return {**result, "error": "A usable patch was not produced"}, "partial"
+        if needs_review:
+            return {**result, "error": "Evidence or schema needs review before apply"}, "partial"
         return result, "succeeded"
