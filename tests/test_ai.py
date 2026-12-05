@@ -82,7 +82,11 @@ def test_generated_patch_still_needs_explicit_apply(tmp_path: Path) -> None:
     assistant, store, cases, case, _ = make_service(tmp_path, FakeModelClient())
     task = run_task(assistant, case["id"])
     assert "subtotal_cents > 5000" in (cases.workspace(case["id"]) / "cart.py").read_text(encoding="utf-8")
-    attempt = cases.apply_patch(case["id"], task["result"]["patch"])
+    attempt = cases.apply_patch(
+        case["id"],
+        task["result"]["patch"],
+        expected_revision=task["result"]["base_revision"],
+    )
     assert attempt["status"] == "verified"
     assert "subtotal_cents >= 5000" in (cases.workspace(case["id"]) / "cart.py").read_text(encoding="utf-8")
 
@@ -262,3 +266,15 @@ def test_confirm_rejects_workspace_changed_after_preview(tmp_path: Path) -> None
     (cases.workspace(case["id"]) / "cart.py").write_text("changed = True\n", encoding="utf-8")
     with pytest.raises(Conflict, match="changed after preview"):
         assistant.confirm(task["id"])
+
+
+def test_tool_observation_caps_text_and_tracks_only_sent_lines(tmp_path: Path) -> None:
+    assistant, _, _, _, _ = make_service(tmp_path, FakeModelClient())
+    scope = {"sent_lines": {}}
+    entries = [("cart.py", number, f"{number}: ", "x" * 1000) for number in range(1, 20)]
+    observation = assistant._line_observation(entries, 6_000, scope)
+    assert len(observation) <= 6_000
+    assert "truncated" in observation
+    sent = scope["sent_lines"]["cart.py"]
+    assert 0 < len(sent) < len(entries)
+    assert all(len(value) <= 1000 for value in sent.values())

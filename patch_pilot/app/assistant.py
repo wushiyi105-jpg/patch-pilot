@@ -60,6 +60,7 @@ Rules:
 """
 
 MAX_TOOL_OBSERVATION_CHARS = 6_000
+MAX_TASK_TOOL_CHARS = 12_000
 MAX_SEARCH_MATCHES = 40
 
 TOOL_SCHEMA = {
@@ -130,6 +131,11 @@ class AssistantService:
             "files": list(excerpts),
             "file_hashes": hashes,
             "excerpts": excerpts,
+            "sent_lines": {
+                relative: {str(number): line for number, line in enumerate(text.splitlines(), 1)}
+                for relative, text in excerpts.items()
+            },
+            "tool_chars_used": 0,
             "workspace_revision": revision,
             "log": truncate(case["last_log"], 8_000),
             "destination": {
@@ -353,6 +359,57 @@ class AssistantService:
             raise ModelFailure("Model output must be one JSON object", category="json")
         return data
 
+    @staticmethod
+    def _clip_tool_text(text: str, limit: int) -> str:
+        """Cap one tool observation, including a visible truncation marker."""
+        if limit <= 0:
+            return ""
+        if len(text) <= limit:
+            return text
+        marker = f"\n… tool output truncated at {limit} characters"
+        if limit <= len(marker):
+            return marker[:limit]
+        return text[: limit - len(marker)] + marker
+
+    def _line_observation(
+        self,
+        entries: list[tuple[str, int, str, str]],
+        limit: int,
+        scope: dict[str, Any],
+    ) -> str:
+        """Send only complete or explicitly clipped lines and record what was sent."""
+        marker = f"\n… tool output truncated at {limit} characters"
+        body_limit = max(0, limit - len(marker))
+        chunks: list[str] = []
+        used = 0
+        truncated = False
+        sent = scope.setdefault("sent_lines", {})
+        for path, number, prefix, line_text in entries:
+            separator = 1 if chunks else 0
+            available = body_limit - used - separator
+            if available <= 0:
+                truncated = True
+                break
+            rendered = prefix + line_text
+            if len(rendered) > available:
+                fragment = rendered[:available]
+                sent_text = line_text[: max(0, available - len(prefix))]
+                if sent_text:
+                    sent.setdefault(path, {})[number] = sent_text
+                chunks.append(fragment)
+                used += separator + len(fragment)
+                truncated = True
+                break
+            chunks.append(rendered)
+            used += separator + len(rendered)
+            sent.setdefault(path, {})[number] = line_text
+        if not chunks:
+            return "TOOL_BUDGET: no tool text fits the remaining budget"
+        observation = "\n".join(chunks)
+        if truncated:
+            observation += marker
+        return observation
+
     def _execute_tool(self, case_id: str, request: Any, scope: dict[str, Any]) -> str:
         self._check_workspace(case_id, scope)
         workspace = self.cases.workspace(case_id)
@@ -365,10 +422,14 @@ class AssistantService:
         allowed = set(scope.get("files", []))
         if not allowed:
             return "TOOL_ERROR: the confirmed scope is empty"
+        remaining = MAX_TASK_TOOL_CHARS - int(scope.get("tool_chars_used", 0))
+        if remaining <= 0:
+            return "TOOL_BUDGET: the task-wide tool observation budget is exhausted"
+        limit = min(MAX_TOOL_OBSERVATION_CHARS, remaining)
         try:
             if name == "list_files":
-                return json.dumps(sorted(allowed))
-            if name == "read_file":
+                observation = self._clip_tool_text(json.dumps(sorted(allowed)), limit)
+            elif name == "read_file":
                 relative = str(arguments.get("path", ""))
                 if relative not in allowed:
                     return "TOOL_ERROR: path is outside the confirmed scope"
@@ -377,15 +438,19 @@ class AssistantService:
                 text = read_text_file(workspace, relative, limit=MAX_FILE_BYTES)
                 lines = text.splitlines()
                 self._check_workspace(case_id, scope)
-                return "\n".join(f"{number}: {lines[number - 1]}" for number in range(start, min(end, len(lines)) + 1))
-            if name == "search_text":
+                entries = [
+                    (relative, number, f"{number}: ", lines[number - 1])
+                    for number in range(start, min(end, len(lines)) + 1)
+                ]
+                observation = self._line_observation(entries, limit, scope)
+            elif name == "search_text":
                 query = str(arguments.get("query", "")).strip()
                 if not query or len(query) > 120:
                     return "TOOL_ERROR: query must be 1-120 characters"
                 selected = [str(arguments["path"])] if arguments.get("path") else sorted(allowed)
                 if any(relative not in allowed for relative in selected):
                     return "TOOL_ERROR: search path is outside the confirmed scope"
-                matches: list[str] = []
+                entries: list[tuple[str, int, str, str]] = []
                 for relative in selected:
                     path = resolve_under(workspace, relative)
                     self._check_workspace(case_id, scope)
@@ -397,16 +462,23 @@ class AssistantService:
                         continue
                     for number, line in enumerate(lines, 1):
                         if query.lower() in line.lower():
-                            matches.append(f"{relative}:{number}: {line.strip()}")
-                            if len(matches) >= MAX_SEARCH_MATCHES:
-                                return truncate("\n".join(matches), MAX_TOOL_OBSERVATION_CHARS)
-                return truncate("\n".join(matches) if matches else "No matches", MAX_TOOL_OBSERVATION_CHARS)
+                            entries.append((relative, number, f"{relative}:{number}: ", line.strip()))
+                            if len(entries) >= MAX_SEARCH_MATCHES:
+                                break
+                    if len(entries) >= MAX_SEARCH_MATCHES:
+                        break
+                observation = (
+                    self._line_observation(entries, limit, scope) if entries else "No matches"
+                )
+            else:
+                return f"TOOL_ERROR: tool {name} is not registered"
         except (ValidationError, ValueError, OSError) as exc:
             message = str(exc)
             if "File not found" in message:
                 return "MISSING_FILE: " + message
             return "TOOL_ERROR: " + message
-        return f"TOOL_ERROR: tool {name} is not registered"
+        scope["tool_chars_used"] = int(scope.get("tool_chars_used", 0)) + len(observation)
+        return observation
 
     def _finalize(
         self, case_id: str, data: dict[str, Any], trace: list[dict[str, Any]], scope: dict[str, Any]
@@ -418,6 +490,7 @@ class AssistantService:
             evidence,
             allowed_paths=scope.get("files", []),
             provided_excerpts=scope.get("excerpts", {}),
+            provided_lines=scope.get("sent_lines") or None,
         )
         if not evidence:
             problems.append("No evidence lines were provided")
@@ -439,7 +512,7 @@ class AssistantService:
             try:
                 validate_patch(patch)
                 ok, detail = self.cases.check_patch(
-                    case_id, patch, expected_revision=scope.get("workspace_revision")
+                    case_id, patch, expected_revision=str(scope.get("workspace_revision", ""))
                 )
                 patch_check = {"ok": ok, "detail": truncate(detail, 1_500)}
                 if not ok:

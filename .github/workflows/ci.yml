@@ -82,10 +82,14 @@ jobs:
       - run: uv sync --locked --extra dev
       - run: uv run playwright install --with-deps chromium
       - run: uv run python scripts/ui_evidence.py
-      - name: Upload screenshots
+      - name: Upload screenshots and actual export files
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ui-evidence
-          path: artifacts/ui/*.png
+          path: |
+            artifacts/ui/*.png
+            artifacts/ui/case-record.md
+            artifacts/ui/case-record.json
+            artifacts/ui/loop-summary.json
           if-no-files-found: warn

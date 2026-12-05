@@ -50,6 +50,7 @@
     <p>Paste or edit a unified diff. The product runs <code>git apply --check</code> first, then applies and reruns the fixed test. A failed check leaves the workspace untouched.</p>
   </div>
   <form method="post" action="/app/cases/{{ case.id }}/apply" class="patch-form">
+    <input type="hidden" name="base_revision" value="{{ workspace_revision }}">
     <label class="field">
       <span>Unified diff</span>
       <textarea name="patch" rows="14" spellcheck="false" placeholder="diff --git a/cart.py b/cart.py&#10;--- a/cart.py&#10;+++ b/cart.py">{{ case.patch_text }}</textarea>

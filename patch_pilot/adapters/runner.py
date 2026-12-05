@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -17,6 +18,100 @@ from patch_pilot.ports import RunResult
 FIXED_COMMAND = "python -m pytest -q"
 MAX_SECONDS = 30
 MAX_OUTPUT_BYTES = 200_000
+MAX_LOG_CHARS = 20_000
+
+if os.name == "nt":
+    import ctypes
+    from ctypes import wintypes
+
+    class _WindowsJob:
+        """Kill-on-close job object; descendants cannot outlive the verification run."""
+
+        def __init__(self) -> None:
+            class IO_COUNTERS(ctypes.Structure):
+                _fields_ = [
+                    ("ReadOperationCount", ctypes.c_ulonglong),
+                    ("WriteOperationCount", ctypes.c_ulonglong),
+                    ("OtherOperationCount", ctypes.c_ulonglong),
+                    ("ReadTransferCount", ctypes.c_ulonglong),
+                    ("WriteTransferCount", ctypes.c_ulonglong),
+                    ("OtherTransferCount", ctypes.c_ulonglong),
+                ]
+
+            class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_longlong),
+                    ("PerJobUserTimeLimit", ctypes.c_longlong),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD),
+                ]
+
+            class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                    ("IoInfo", IO_COUNTERS),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            self._ctypes = ctypes
+            self._kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            self._kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+            self._kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            self._kernel32.SetInformationJobObject.restype = wintypes.BOOL
+            self._kernel32.SetInformationJobObject.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_int,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            ]
+            self._kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+            self._kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            self._kernel32.TerminateJobObject.restype = wintypes.BOOL
+            self._kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            self._kernel32.CloseHandle.restype = wintypes.BOOL
+            self._kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            self._handle = self._kernel32.CreateJobObjectW(None, None)
+            if not self._handle:
+                raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
+            limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+            limits.BasicLimitInformation.LimitFlags = 0x00002000  # KILL_ON_JOB_CLOSE
+            if not self._kernel32.SetInformationJobObject(
+                self._handle,
+                9,  # JobObjectExtendedLimitInformation
+                ctypes.byref(limits),
+                ctypes.sizeof(limits),
+            ):
+                error = ctypes.get_last_error()
+                self.close()
+                raise OSError(error, "SetInformationJobObject failed")
+
+        def assign(self, process: subprocess.Popen) -> None:
+            if not self._handle:
+                raise OSError("The Windows job object is closed")
+            if not self._kernel32.AssignProcessToJobObject(
+                self._handle, wintypes.HANDLE(int(process._handle))
+            ):
+                raise OSError(self._ctypes.get_last_error(), "AssignProcessToJobObject failed")
+
+        def terminate(self) -> None:
+            if self._handle:
+                self._kernel32.TerminateJobObject(self._handle, 1)
+
+        def close(self) -> None:
+            if self._handle:
+                self._kernel32.CloseHandle(self._handle)
+                self._handle = None
+
+else:
+    _WindowsJob = None  # type: ignore[assignment]
 
 
 def _build_env(root: Path, tmp: str) -> dict[str, str]:
@@ -53,37 +148,33 @@ def _combine_output(stdout: bytes | str | None, stderr: bytes | str | None) -> s
     return _decode_part(stdout) + _decode_part(stderr)
 
 
-def _read_capped(path: Path) -> str:
-    size = path.stat().st_size
-    with path.open("rb") as handle:
-        data = handle.read(MAX_OUTPUT_BYTES)
-    text = data.decode("utf-8", "replace")
-    if size > MAX_OUTPUT_BYTES:
-        text += f"\n… output truncated after {MAX_OUTPUT_BYTES} bytes ({size} total)"
-    return text
-
-
-def _terminate_tree(process: subprocess.Popen) -> None:
-    if process.poll() is not None:
-        return
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill", "/F", "/T", "/PID", str(process.pid)],
-            capture_output=True,
-            text=True,
-            shell=False,
-            timeout=10,
-        )
-    else:
-        try:
-            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            process.kill()
+def _drain(stream, state: dict[str, int | bool], lock: threading.Lock, chunks: list[bytes]) -> None:
+    """Read continuously but retain at most MAX_OUTPUT_BYTES on disk/memory."""
     try:
-        process.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=5)
+        while True:
+            chunk = stream.read(8192)
+            if not chunk:
+                break
+            with lock:
+                state["total"] = int(state["total"]) + len(chunk)
+                remaining = MAX_OUTPUT_BYTES - int(state["stored"])
+                if remaining > 0:
+                    kept = chunk[:remaining]
+                    chunks.append(kept)
+                    state["stored"] = int(state["stored"]) + len(kept)
+                if len(chunk) > max(0, remaining):
+                    state["truncated"] = True
+    finally:
+        stream.close()
+
+
+def _kill_group(pgid: int | None) -> None:
+    if pgid is None:
+        return
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        pass
 
 
 class PytestRunner:
@@ -99,31 +190,80 @@ class PytestRunner:
         started = time.monotonic()
         timed_out = False
         exit_code = 1
+        state: dict[str, int | bool] = {"total": 0, "stored": 0, "truncated": False}
+        chunks: list[bytes] = []
+        lock = threading.Lock()
         with tempfile.TemporaryDirectory(prefix="patch-pilot-run-") as tmp:
             env = _build_env(root, tmp)
-            stdout_path = Path(tmp) / "stdout.log"
-            stderr_path = Path(tmp) / "stderr.log"
-            with stdout_path.open("wb") as stdout_file, stderr_path.open("wb") as stderr_file:
-                kwargs: dict[str, object] = {}
-                if os.name != "nt":
-                    kwargs["start_new_session"] = True
-                process = subprocess.Popen(
-                    [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
-                    cwd=root,
-                    stdout=stdout_file,
-                    stderr=stderr_file,
-                    env=env,
-                    shell=False,
-                    **kwargs,
-                )
+            kwargs: dict[str, object] = {}
+            if os.name != "nt":
+                kwargs["start_new_session"] = True
+            process = subprocess.Popen(
+                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                cwd=root,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env,
+                shell=False,
+                bufsize=0,
+                **kwargs,
+            )
+            job = None
+            pgid: int | None = None
+            try:
+                if os.name == "nt":
+                    try:
+                        job = _WindowsJob()
+                        job.assign(process)
+                    except OSError as exc:
+                        process.kill()
+                        process.wait(timeout=5)
+                        raise ValidationError(
+                            f"Could not contain the verification process with a Windows job object: {exc}"
+                        ) from exc
+                else:
+                    pgid = os.getpgid(process.pid)
+                readers = [
+                    threading.Thread(
+                        target=_drain, args=(process.stdout, state, lock, chunks), daemon=True
+                    ),
+                    threading.Thread(
+                        target=_drain, args=(process.stderr, state, lock, chunks), daemon=True
+                    ),
+                ]
+                for reader in readers:
+                    reader.start()
                 try:
                     process.wait(timeout=self.timeout)
                     exit_code = int(process.returncode if process.returncode is not None else 1)
                 except subprocess.TimeoutExpired:
                     timed_out = True
                     exit_code = 124
-                    _terminate_tree(process)
-            output = _read_capped(stdout_path) + _read_capped(stderr_path)
+                    if job is not None:
+                        job.terminate()
+                    _kill_group(pgid)
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+                finally:
+                    # The parent may have exited normally while a child still owns the
+                    # workspace. Closing the job (or killing the process group) stops it.
+                    if job is not None:
+                        job.close()
+                    _kill_group(pgid)
+                    for reader in readers:
+                        reader.join(timeout=5)
+            finally:
+                if job is not None:
+                    job.close()
+            output = b"".join(chunks).decode("utf-8", "replace")
+            if state["truncated"]:
+                output = (
+                    f"… output capped at {MAX_OUTPUT_BYTES} bytes "
+                    f"({state['total']} bytes observed)\n{output}"
+                )
         if timed_out:
             output += f"\nVerification timed out after {self.timeout} seconds; the process tree was stopped."
             status = "error"
@@ -132,5 +272,5 @@ class PytestRunner:
         else:
             status = "red"
         duration_ms = int((time.monotonic() - started) * 1000)
-        log = f"$ {FIXED_COMMAND}\n{truncate(output)}\n\nverification: {status} ({duration_ms} ms)"
+        log = f"$ {FIXED_COMMAND}\n{truncate(output, MAX_LOG_CHARS)}\n\nverification: {status} ({duration_ms} ms)"
         return RunResult(status=status, log=log, exit_code=exit_code, duration_ms=duration_ms)

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.2 — 2026-12-05
+
+- PP4a: every product apply/check path now requires the current whole-workspace revision. The manual
+  apply form carries the revision shown to the user, edited text is hashed from its actual submitted
+  bytes, and a stale or missing revision is rejected before any file changes. Case locks use bounded
+  non-blocking retries and return a clear conflict instead of failing in unlock/500 handling.
+- PP5a: the runner keeps stdout/stderr in bounded memory, marks truncation at 200,000 bytes, and stops
+  descendants after normal exit, timeout, or error. POSIX uses the retained process group; Windows uses
+  a kill-on-close job object. Intake now explains local-user permissions and the absence of an OS
+  sandbox before the copy/run confirmation.
+- PP1a: every tool observation is capped before it enters the model conversation, with a 6,000-character
+  per-observation and 12,000-character task-wide budget. Evidence can cite lines actually sent by an
+  initial excerpt or a tool observation; truncated lines that were never sent cannot pass.
+- PP6a: CI uploads the actual `case-record.md`, `case-record.json`, and `loop-summary.json` alongside
+  screenshots, using an explicit allowlist rather than the whole evidence data directory.
+
 ## 0.1.1 — 2026-12-05
 
 - PP1: confirmed file scope now constrains `list_files`, `read_file`, and `search_text`; evidence must

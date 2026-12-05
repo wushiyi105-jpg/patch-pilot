@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 from patch_pilot.adapters.runner import PytestRunner, _build_env, _combine_output
@@ -55,3 +58,61 @@ def test_runner_timeout_returns_error_and_stops_process(tmp_path: Path) -> None:
     assert result.status == "error"
     assert result.exit_code == 124
     assert "timed out" in result.log
+
+
+def test_runner_stops_descendant_after_normal_parent_exit(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    child = (
+        "import pathlib, time\n"
+        "time.sleep(3)\n"
+        "pathlib.Path('escaped-after-parent.txt').write_text('still running')\n"
+    )
+    (repo / "test_spawn.py").write_text(
+        "import subprocess, sys\n\n"
+        "def test_spawns_background_child():\n"
+        f"    subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    result = PytestRunner(timeout=15).run(str(repo), "python -m pytest -q")
+    assert result.status == "passed"
+    time.sleep(4)
+    assert not (repo / "escaped-after-parent.txt").exists()
+
+
+def test_runner_timeout_stops_descendant(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    child = (
+        "import pathlib, time\n"
+        "time.sleep(4)\n"
+        "pathlib.Path('escaped-after-timeout.txt').write_text('still running')\n"
+    )
+    (repo / "test_timeout_tree.py").write_text(
+        "import subprocess, sys, time\n\n"
+        "def test_times_out_with_child():\n"
+        f"    subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+        "    time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    result = PytestRunner(timeout=1).run(str(repo), "python -m pytest -q")
+    assert result.status == "error"
+    time.sleep(5)
+    assert not (repo / "escaped-after-timeout.txt").exists()
+
+
+def test_runner_caps_collected_output(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_noise.py").write_text(
+        "import sys\n\n"
+        "def test_noise():\n"
+        "    sys.__stdout__.write('x' * 300000)\n"
+        "    sys.__stdout__.flush()\n"
+        "    assert True\n",
+        encoding="utf-8",
+    )
+    result = PytestRunner(timeout=15).run(str(repo), "python -m pytest -q")
+    assert result.status == "passed"
+    assert "output capped at 200000 bytes" in result.log

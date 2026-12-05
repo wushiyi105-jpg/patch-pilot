@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -73,31 +74,47 @@ def _case_mutation_lock(case_dir: Path):
     case_dir.mkdir(parents=True, exist_ok=True)
     lock_path = case_dir / ".mutation.lock"
     descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    locked = False
     try:
         if os.fstat(descriptor).st_size == 0:
             os.write(descriptor, b"0")
         os.lseek(descriptor, 0, os.SEEK_SET)
-        if os.name == "nt":
-            import msvcrt
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
 
-            msvcrt.locking(descriptor, msvcrt.LK_LOCK, 1)
-        else:
-            import fcntl
+                    msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
 
-            fcntl.flock(descriptor, fcntl.LOCK_EX)
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise Conflict(
+                        "Another run, reset, or patch operation is still using this case; "
+                        "wait for it to finish and retry"
+                    ) from exc
+                time.sleep(0.1)
         yield
     finally:
-        try:
-            os.lseek(descriptor, 0, os.SEEK_SET)
-            if os.name == "nt":
-                import msvcrt
+        if locked:
+            try:
+                os.lseek(descriptor, 0, os.SEEK_SET)
+                if os.name == "nt":
+                    import msvcrt
 
-                msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
+                    msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
 
-                fcntl.flock(descriptor, fcntl.LOCK_UN)
-        finally:
+                    fcntl.flock(descriptor, fcntl.LOCK_UN)
+            finally:
+                os.close(descriptor)
+        else:
             os.close(descriptor)
 
 
@@ -329,9 +346,11 @@ class CaseService:
         os.replace(temporary, target)
         return target
 
-    def _check_patch_locked(self, case_id: str, patch_text: str, expected_revision: str | None) -> tuple[bool, str]:
+    def _check_patch_locked(self, case_id: str, patch_text: str, expected_revision: str) -> tuple[bool, str]:
         validate_patch(patch_text)
-        if expected_revision and self.workspace_revision(case_id) != expected_revision:
+        if not expected_revision:
+            raise Conflict("The workspace revision is required; reopen the case before checking a patch")
+        if self.workspace_revision(case_id) != expected_revision:
             raise Conflict("The workspace changed after the patch was prepared; preview again")
         workspace = self.workspace(case_id)
         patch_file = self._patch_file(case_id, patch_text)
@@ -340,7 +359,7 @@ class CaseService:
         return result.returncode == 0, detail
 
     def check_patch(
-        self, case_id: str, patch_text: str, *, expected_revision: str | None = None
+        self, case_id: str, patch_text: str, *, expected_revision: str
     ) -> tuple[bool, str]:
         with _case_mutation_lock(self._case_dir(case_id)):
             return self._check_patch_locked(case_id, patch_text, expected_revision)
@@ -380,9 +399,11 @@ class CaseService:
         case_id: str,
         patch_text: str,
         *,
-        expected_revision: str | None = None,
+        expected_revision: str,
         expected_patch_hash: str | None = None,
     ) -> dict[str, Any]:
+        if not expected_revision:
+            raise Conflict("The workspace revision is required; reopen the case before applying a patch")
         patch_text = normalize_patch_text(patch_text)
         paths = validate_patch(patch_text)
         actual_hash = patch_sha256(patch_text)
@@ -392,7 +413,7 @@ class CaseService:
             case = self.store.get_case(case_id)
             if not case:
                 raise NotFound("Case not found")
-            if expected_revision and self.workspace_revision(case_id) != expected_revision:
+            if self.workspace_revision(case_id) != expected_revision:
                 raise Conflict("The workspace changed after the patch was reviewed; preview again")
             workspace = self.workspace(case_id)
             attempt_id = _id("attempt")

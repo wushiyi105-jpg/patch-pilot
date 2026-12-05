@@ -7,6 +7,7 @@ no real key are used.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -47,6 +48,10 @@ def remove_evidence_tree(path: Path) -> None:
         except OSError:
             pass
     shutil.rmtree(path, ignore_errors=True)
+
+
+def sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def main() -> int:
@@ -149,6 +154,29 @@ def main() -> int:
             page.wait_for_url("**/app/cases/**")
             page.locator(".badge", has_text="Red").first.wait_for(timeout=15_000)
             page.screenshot(path=str(OUT / "11-case-reset-1280.png"), full_page=True)
+            after_reset = page.request.get(f"{case_url}/export?format=json").json()
+            assert after_reset["case"]["status"] == "red"
+            assert "no working-tree changes" in after_reset["diff"]
+            loop_summary = {
+                "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "case_id": record["case"]["id"],
+                "attempt_id": record["attempts"][0]["id"],
+                "task_id": task_id,
+                "patch_hash": record["tasks"][0]["result"]["patch_hash"],
+                "model_requests": len(model_state.requests),
+                "redirect_target_hits": len(model_state.redirect_target_hits),
+                "verification_status": record["attempts"][0]["status"],
+                "reset_status": after_reset["case"]["status"],
+                "reset_diff_clean": True,
+                "product_version": record["product_version"],
+                "export_sha256": {
+                    "case-record.md": sha256_file(OUT / "case-record.md"),
+                    "case-record.json": sha256_file(OUT / "case-record.json"),
+                },
+            }
+            (OUT / "loop-summary.json").write_text(
+                json.dumps(loop_summary, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
 
             page.goto(f"{BASE}/app", wait_until="networkidle")
             page.screenshot(path=str(OUT / "12-queue-1280.png"), full_page=True)

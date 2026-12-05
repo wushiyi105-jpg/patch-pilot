@@ -30,7 +30,9 @@ def test_sample_case_has_a_failed_run(service: CaseService) -> None:
 def test_apply_patch_checks_then_verifies(service: CaseService) -> None:
     case = service.create_sample("Sample")
     service.runner.status = "passed"
-    attempt = service.apply_patch(case["id"], PATCH)
+    attempt = service.apply_patch(
+        case["id"], PATCH, expected_revision=service.workspace_revision(case["id"])
+    )
     assert attempt["status"] == "verified"
     assert "applied files: cart.py" in attempt["log"]
     assert ">=" in (service.workspace(case["id"]) / "cart.py").read_text(encoding="utf-8")
@@ -40,7 +42,9 @@ def test_apply_patch_checks_then_verifies(service: CaseService) -> None:
 def test_bad_patch_does_not_change_workspace(service: CaseService) -> None:
     case = service.create_sample("Sample")
     bad = PATCH.replace("     return 499", "     return 498")
-    attempt = service.apply_patch(case["id"], bad)
+    attempt = service.apply_patch(
+        case["id"], bad, expected_revision=service.workspace_revision(case["id"])
+    )
     assert attempt["status"] == "check_failed"
     assert "if subtotal_cents > 5000" in (service.workspace(case["id"]) / "cart.py").read_text(encoding="utf-8")
     assert service.store.get_case(case["id"])["status"] == "red"
@@ -48,7 +52,7 @@ def test_bad_patch_does_not_change_workspace(service: CaseService) -> None:
 
 def test_reset_returns_to_baseline_and_keeps_baseline_log(service: CaseService) -> None:
     case = service.create_sample("Sample")
-    service.apply_patch(case["id"], PATCH)
+    service.apply_patch(case["id"], PATCH, expected_revision=service.workspace_revision(case["id"]))
     service.reset(case["id"])
     restored = service.store.get_case(case["id"])
     assert "if subtotal_cents > 5000" in (service.workspace(case["id"]) / "cart.py").read_text(encoding="utf-8")
@@ -75,6 +79,8 @@ def test_stale_revision_blocks_apply(service: CaseService) -> None:
     case = service.create_sample("Sample")
     with pytest.raises(Conflict, match="changed after the patch was reviewed"):
         service.apply_patch(case["id"], PATCH, expected_revision="sha256:stale")
+    with pytest.raises(Conflict, match="revision is required"):
+        service.apply_patch(case["id"], PATCH, expected_revision="")
     assert "if subtotal_cents > 5000" in (service.workspace(case["id"]) / "cart.py").read_text(encoding="utf-8")
 
 
@@ -112,7 +118,7 @@ def test_import_rejects_missing_tests(tmp_path: Path, service: CaseService) -> N
 
 def test_export_contains_failure_and_patch(service: CaseService) -> None:
     case = service.create_sample("Export case")
-    service.apply_patch(case["id"], PATCH)
+    service.apply_patch(case["id"], PATCH, expected_revision=service.workspace_revision(case["id"]))
     markdown = service.export_markdown(case["id"])
     assert "Patch Pilot record" in markdown
     assert "Initial failure log" in markdown

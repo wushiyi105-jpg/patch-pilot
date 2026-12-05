@@ -55,7 +55,12 @@ def test_case_bench_and_export(tmp_path: Path) -> None:
     assert "Working-tree diff" in bench.text
     run = client.post(f"/app/cases/{case_id}/run", follow_redirects=False)
     assert run.status_code == 303
-    applied = client.post(f"/app/cases/{case_id}/apply", data={"patch": PATCH}, follow_redirects=False)
+    base_revision = client.app.state.cases.workspace_revision(case_id)
+    applied = client.post(
+        f"/app/cases/{case_id}/apply",
+        data={"patch": PATCH, "base_revision": base_revision},
+        follow_redirects=False,
+    )
     assert applied.status_code == 303
     after = client.get(f"/app/cases/{case_id}")
     assert "Verified" in after.text
@@ -66,6 +71,31 @@ def test_case_bench_and_export(tmp_path: Path) -> None:
     exported_json = client.get(f"/app/cases/{case_id}/export?format=json")
     assert exported_json.status_code == 200
     assert exported_json.json()["case"]["id"] == case_id
+
+
+def test_manual_apply_requires_current_revision(tmp_path: Path) -> None:
+    client = make_client(tmp_path)
+    case_id = create_web_case(client)
+    original_revision = client.app.state.cases.workspace_revision(case_id)
+    missing = client.post(
+        f"/app/cases/{case_id}/apply",
+        data={"patch": PATCH},
+        follow_redirects=False,
+    )
+    assert missing.status_code == 303
+    assert "error=" in missing.headers["location"]
+    assert "revision" in missing.headers["location"].lower()
+
+    workspace = client.app.state.cases.workspace(case_id)
+    (workspace / "README.md").write_text("# changed in another tab\n", encoding="utf-8")
+    stale = client.post(
+        f"/app/cases/{case_id}/apply",
+        data={"patch": PATCH, "base_revision": original_revision},
+        follow_redirects=False,
+    )
+    assert stale.status_code == 303
+    assert "error=" in stale.headers["location"]
+    assert "if subtotal_cents > 5000" in (workspace / "cart.py").read_text(encoding="utf-8")
 
 
 def test_ai_preview_confirm_and_task_page(tmp_path: Path) -> None:

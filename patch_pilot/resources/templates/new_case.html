@@ -5,7 +5,7 @@
   <div>
     <p class="kicker">REPAIR BAY / INTAKE</p>
     <h1>Copy a case into the bay</h1>
-    <p class="lede">Only text-like files are copied. The source folder is read once; every test and patch runs against the copy.</p>
+    <p class="lede">Only text-like files are copied. The copy step reads the source folder once and writes a private copy. The copied code then runs with your local user permissions, not in an OS sandbox.</p>
   </div>
   <a class="text-link" href="/app">← Queue</a>
 </section>
@@ -38,7 +38,7 @@
 
   <label class="check-row">
     <input type="checkbox" name="confirm_copy" value="yes">
-    <span>I understand the folder will be copied into Patch Pilot's private data directory and tests will run in that copy.</span>
+    <span>I understand the copy step does not write the source folder, but the copied code will run with my local user permissions and can read or write resources outside the copy. This is not an OS sandbox; I will only run code I trust.</span>
   </label>
 
   <div class="form-actions">
@@ -50,8 +50,9 @@
 <section class="boundary-note">
   <h2>What this will not do</h2>
   <ul>
+    <li>It will not sandbox the imported code. Tests and patch verification run as your local user and can access files outside the copied folder.</li>
+    <li>The copy step itself will not write the source folder or keep a symlink into it; the copied code can still reach other paths on this machine.</li>
     <li>It will not run an arbitrary shell command, install packages, or call a remote repository.</li>
-    <li>It will not modify the source folder or keep a symlink into it.</li>
     <li>It will not let the model apply a diff. The model only drafts; check and apply are separate choices.</li>
   </ul>
 </section>

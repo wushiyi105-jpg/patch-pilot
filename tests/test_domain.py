@@ -58,6 +58,29 @@ def test_evidence_requires_exact_line(tmp_path: Path) -> None:
     assert problems and "Quote was not found" in problems[0]
 
 
+def test_evidence_can_cite_a_line_actually_sent_by_a_tool(tmp_path: Path) -> None:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    (workspace / "cart.py").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    sent = {"cart.py": {2: "two"}}
+    checked, problems = check_evidence(
+        workspace,
+        [{"path": "cart.py", "line": 2, "quote": "two"}],
+        allowed_paths=["cart.py"],
+        provided_lines=sent,
+    )
+    assert checked == [{"path": "cart.py", "line": 2, "quote": "two"}]
+    assert problems == []
+    checked, problems = check_evidence(
+        workspace,
+        [{"path": "cart.py", "line": 3, "quote": "three"}],
+        allowed_paths=["cart.py"],
+        provided_lines=sent,
+    )
+    assert checked == []
+    assert "line was not provided" in problems[0]
+
+
 def test_config_fingerprint_is_stable_and_versioned() -> None:
     first = config_fingerprint("https://api.example.com", "model", "1234", 1)
     assert first == config_fingerprint("https://api.example.com", "model", "1234", 1)

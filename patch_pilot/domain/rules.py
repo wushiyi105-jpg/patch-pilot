@@ -145,6 +145,7 @@ def check_evidence(
     *,
     allowed_paths: Iterable[str] | None = None,
     provided_excerpts: dict[str, str] | None = None,
+    provided_lines: dict[str, dict[int | str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     checked: list[dict[str, Any]] = []
     problems: list[str] = []
@@ -176,7 +177,21 @@ def check_evidence(
         if line_number < 1 or line_number > len(lines):
             problems.append(f"Evidence line is outside {normalized}: {line_number}")
             continue
-        if provided_excerpts is not None:
+        if provided_lines is not None:
+            sent_lines = provided_lines.get(normalized)
+            if sent_lines is None:
+                problems.append(f"Evidence path was not provided to the model: {normalized}")
+                continue
+            sent_line = sent_lines.get(line_number)
+            if sent_line is None:
+                sent_line = sent_lines.get(str(line_number))
+            if sent_line is None:
+                problems.append(f"Evidence line was not provided to the model: {normalized}:{line_number}")
+                continue
+            if not quote or quote not in sent_line:
+                problems.append(f"Quote was not present in the provided excerpt: {normalized}:{line_number}")
+                continue
+        elif provided_excerpts is not None:
             excerpt = provided_excerpts.get(normalized)
             if excerpt is None:
                 problems.append(f"Evidence path was not provided to the model: {normalized}")

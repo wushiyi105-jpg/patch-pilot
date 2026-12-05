@@ -84,7 +84,7 @@ def create_app(
         model_client = FakeModelClient() if os.environ.get("PATCH_PILOT_MOCK_MODEL") == "1" else OpenAICompatibleClient()
     assistant = AssistantService(store, cases, secrets, model_client, start_workers=start_workers)
 
-    app = FastAPI(title="Patch Pilot", version="0.1.1")
+    app = FastAPI(title="Patch Pilot", version="0.1.2")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["status_label"] = _status_label
@@ -118,7 +118,7 @@ def create_app(
 
     @app.get("/health")
     def health() -> JSONResponse:
-        return JSONResponse({"status": "ok", "cases": store.stats()["cases"], "version": "0.1.1"})
+        return JSONResponse({"status": "ok", "cases": store.stats()["cases"], "version": "0.1.2"})
 
     @app.get("/", response_class=HTMLResponse)
     def landing(request: Request):
@@ -168,6 +168,7 @@ def create_app(
             active_task=store.active_task(case_id),
             files=list_text_files(cases.workspace(case_id)),
             file_count=cases.file_count(case_id),
+            workspace_revision=cases.workspace_revision(case_id),
         )
 
     @app.post("/app/cases/{case_id}/run")
@@ -182,7 +183,7 @@ def create_app(
     async def apply_patch(request: Request, case_id: str):
         form = await request.form()
         patch_text = str(form.get("patch", ""))
-        base_revision = str(form.get("base_revision", "")).strip() or None
+        base_revision = str(form.get("base_revision", "")).strip() or ""
         patch_hash = str(form.get("patch_hash", "")).strip() or None
         try:
             attempt = cases.apply_patch(

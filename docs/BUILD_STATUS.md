@@ -1,35 +1,35 @@
 # Build status
 
-Version 0.1.1 · review candidate for Codex PP1—PP7 re-review. This is not a commercial acceptance record.
+Version 0.1.2 · review candidate for the four remaining Codex items (PP4a, PP5a, PP1a, PP6a). This is
+not a commercial acceptance record.
 
-## What changed in 0.1.1
+## What changed in 0.1.2
 
-- Confirmed scope now constrains every tool and every evidence citation; selected files are checked by
-  hash and whole-workspace revision before confirmation, before each model/tool step, and before patch
-  check. Empty or out-of-scope evidence cannot produce `succeeded`.
-- Task terminal writes require the current owner, a live lease, and the correct cancel state. Expired
-  workers become `interrupted` rows; they are not resumed or overwritten.
-- Patch check/apply, test run, and reset use a cross-process case lock. Patches are immutable hash-named
-  files; apply binds the reviewed revision and patch hash; attempt and case rows commit together.
-- Runner timeout handling accepts bytes/None on either stream, caps output, stops the process tree, and
-  no longer calls the copied folder an OS sandbox.
-- Production HTTP client refuses redirects. Synthetic HTTP tests cover success, 401/403, timeout, bad
-  JSON, empty content, and redirect key leakage.
-- Real Chromium evidence runs the full red → preview → tool → draft → apply → green → export → reset loop
-  at 1280/768/360 widths.
-- Reset restores the baseline status/log; diff/export include untracked new files; initial failure and
-  latest verification are separate.
+- **PP4a:** the manual "Check and apply" form carries the workspace revision shown to the user. Missing
+  or stale revisions are rejected before a patch file is written or `git apply` runs. The submitted text
+  is hashed into a new immutable patch file, so editing a draft does not inherit a stale review hash.
+  The generated-task form keeps its reviewed revision and patch hash. Case locks use bounded
+  non-blocking retries and return a clear conflict if another run/reset/apply holds the lock.
+- **PP5a:** every tool observation is capped before it enters the model conversation: 6,000 characters
+  per observation and 12,000 characters per task. Truncation is visible. Evidence validation uses the
+  lines actually sent by the initial excerpt or a tool observation, so a line that was clipped and never
+  sent cannot be cited.
+- **PP6a:** CI now uploads `artifacts/ui/case-record.md`, `artifacts/ui/case-record.json`, and
+  `artifacts/ui/loop-summary.json` next to the screenshots. The allowlist excludes SQLite, `secret.key`,
+  and the rest of `artifacts/ui/data`.
+- **PP5a runner:** stdout/stderr are drained into bounded memory, capped at 200,000 bytes, and marked
+  when truncated. After normal parent exit, timeout, or error, descendants are stopped. POSIX uses the
+  retained process group; Windows uses a kill-on-close job object. The intake confirmation now states
+  that copied code runs with local-user permissions and is not an OS sandbox.
 
 ## Verification status
 
-- Local Windows 3.12: `ruff check patch_pilot tests scripts` clean; `pytest -q` 46 passed, 2 dependency
-  deprecation warnings.
-- Code commit `4b8369dd4b8a465ee94a4b1f78835c079a93ff58` / CI
-  `47391947640`: source-map 3.10, source-map 3.12, wheel outside source, and ui-evidence all succeeded.
-- JUnit artifacts: `junit-3.10` `15870571640`, `junit-3.12` `15870051864`; Chromium screenshots
-  `ui-evidence` `15871545837`. The local suite is 46 tests; both source-map jobs passed.
-- Clean wheel install outside the source tree: `init`, `sample`, `/health`, `/app/cases/new`, and
-  `/static/app.css` all returned successfully after pinning FastAPI/OpenTelemetry compatibility.
+- Remote CI is the only project test run for this candidate; no local pytest/E2E is claimed.
+- The workflow covers Python 3.10/3.12 source maps, a source-tree-external wheel smoke test, and real
+  Chromium evidence. CI run IDs and artifact IDs are recorded in `docs/DELIVERY.md` after the run.
+- New regressions cover: stale/missing manual revision rejection, a second-tab change that leaves the
+  patch hunk applicable, tool-observation caps and sent-line evidence tracking, descendant cleanup after
+  normal parent exit and timeout, and the 200,000-byte output cap.
 - The `v0.1.0` tag remains unchanged. No new tag or Release is created for this review candidate.
 
 ## Not yet verified
@@ -40,4 +40,4 @@ Version 0.1.1 · review candidate for Codex PP1—PP7 re-review. This is not a c
 
 ## Next action
 
-Codex re-review against PP1—PP7, then a real BYOK trial if desired. Do not move `v0.1.0`.
+Codex re-review of PP4a, PP5a, PP1a, and PP6a against the new SHA and same-SHA CI. Do not move `v0.1.0`.

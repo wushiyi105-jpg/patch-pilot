@@ -1,6 +1,6 @@
 # Patch Pilot — product brief
 
-Version 0.1.1 · 2026-12-05
+Version 0.1.2 · 2026-12-05
 
 ## One-sentence boundary
 
@@ -29,7 +29,7 @@ model destination before any model request. A model-generated patch is never app
 Result: a reviewable `patch.diff`, a status for the check/apply/verify steps, and an exportable repair
 record. The case remains in the local workbench for a return visit.
 
-Out of scope in 0.1.1: remote repositories, arbitrary commands, package installation, multi-user sharing,
+Out of scope in 0.1.2: remote repositories, arbitrary commands, package installation, multi-user sharing,
 automatic commits, automatic pull requests, and execution of untrusted target code outside the managed
 workspace.
 
