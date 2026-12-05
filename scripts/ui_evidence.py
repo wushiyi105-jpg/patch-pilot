@@ -155,7 +155,7 @@ def main() -> int:
             page.set_viewport_size({"width": 1280, "height": 900})
             page.goto(case_url, wait_until="networkidle")
             with page.expect_download() as download_info:
-                page.locator('a[href*="export?format=markdown"]').click()
+                page.get_by_role("link", name="Export Markdown record →", exact=True).click()
             download_info.value.save_as(str(OUT / "case-record.md"))
             response = page.request.get(f"{case_url}/export?format=json")
             assert response.ok
