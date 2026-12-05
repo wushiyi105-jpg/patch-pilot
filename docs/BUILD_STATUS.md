@@ -10,7 +10,7 @@ not a commercial acceptance record.
   is hashed into a new immutable patch file, so editing a draft does not inherit a stale review hash.
   The generated-task form keeps its reviewed revision and patch hash. Case locks use bounded
   non-blocking retries and return a clear conflict if another run/reset/apply holds the lock.
-- **PP5a:** every tool observation is capped before it enters the model conversation: 6,000 characters
+- **PP1a:** every tool observation is capped before it enters the model conversation: 6,000 characters
   per observation and 12,000 characters per task. Truncation is visible. Evidence validation uses the
   lines actually sent by the initial excerpt or a tool observation, so a line that was clipped and never
   sent cannot be cited.
@@ -26,7 +26,12 @@ not a commercial acceptance record.
 
 - Remote CI is the only project test run for this candidate; no local pytest/E2E is claimed.
 - The workflow covers Python 3.10/3.12 source maps, a source-tree-external wheel smoke test, and real
-  Chromium evidence. CI run IDs and artifact IDs are recorded in `docs/DELIVERY.md` after the run.
+  Chromium evidence. CI run `47473499111` passed all four jobs for commit
+  `dacf2fa00426281be009455abdb978d01fd2b75c`: 52 tests per Python version, 0 failures/errors/skipped.
+- Downloaded artifacts `junit-3.10` (15911864600), `junit-3.12` (15912642954), and `ui-evidence`
+  (15912333579) are archived under
+  `reviews/patch-pilot-v0.1.0-20261205/final-dacf2fa/`. The UI artifact contains 15 PNG files plus
+  `case-record.md`, `case-record.json`, and `loop-summary.json`.
 - New regressions cover: stale/missing manual revision rejection, a second-tab change that leaves the
   patch hunk applicable, tool-observation caps and sent-line evidence tracking, descendant cleanup after
   normal parent exit and timeout, and the 200,000-byte output cap.

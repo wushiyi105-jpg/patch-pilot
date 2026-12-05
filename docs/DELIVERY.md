@@ -28,9 +28,14 @@ separates what remote CI proves from what still needs a human or a real model.
 
 ## CI evidence
 
-- Code commit and same-SHA workflow run: recorded after the remote run.
-- Artifacts: `junit-3.10`, `junit-3.12`, and `ui-evidence` (15 PNG + three export/summary files),
-  recorded after the remote run.
+- Code commit: `dacf2fa00426281be009455abdb978d01fd2b75c`
+- Same-SHA workflow run: [#47473499111](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47473499111),
+  conclusion `success`.
+- Jobs: `source-map (3.10)` 145527416425, `source-map (3.12)` 145527416387, `wheel outside source`
+  145527416112, `ui-evidence` 145527613395.
+- JUnit: 52 tests on each Python version, 0 failures/errors/skipped.
+- Artifacts: `junit-3.10` 15911864600, `junit-3.12` 15912642954, and `ui-evidence` 15912333579
+  (15 PNG + `case-record.md`, `case-record.json`, `loop-summary.json`).
 - Remote-only project verification; no local pytest/E2E is claimed for this candidate.
 
 Exact evidence and limits are also recorded in
