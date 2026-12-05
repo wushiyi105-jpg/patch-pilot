@@ -3,6 +3,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from patch_pilot.adapters import runner as runner_module
 from patch_pilot.adapters.runner import PytestRunner, _build_env, _combine_output
 
 
@@ -100,17 +101,16 @@ def test_runner_timeout_stops_descendant(tmp_path: Path) -> None:
     assert not (repo / "escaped-after-timeout.txt").exists()
 
 
-def test_runner_caps_collected_output(tmp_path: Path) -> None:
+def test_runner_caps_collected_output(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(runner_module, "MAX_OUTPUT_BYTES", 10)
     repo = tmp_path / "repo"
     repo.mkdir()
     (repo / "test_noise.py").write_text(
-        "import sys\n\n"
         "def test_noise():\n"
-        "    sys.__stdout__.write('x' * 300000)\n"
-        "    sys.__stdout__.flush()\n"
-        "    assert True\n",
+        "    print('x' * 300)\n"
+        "    assert False\n",
         encoding="utf-8",
     )
     result = PytestRunner(timeout=15).run(str(repo), "python -m pytest -q")
-    assert result.status == "passed"
-    assert "output capped at 200000 bytes" in result.log
+    assert result.status == "red"
+    assert "output capped at 10 bytes" in result.log
