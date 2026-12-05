@@ -36,8 +36,8 @@ not a commercial acceptance record.
   Chromium evidence, and a dedicated Windows runner job. Exact run and artifact IDs are recorded in
   `reviews/patch-pilot-v0.1.0-20261205/DOUBAO_FINAL_REPORT.md` for this candidate.
 - New regressions cover: long unknown tool names, exhausted data budget, lines committed only after a
-  real next request, an unsent fourth-step tool result that cannot support success, and Windows
-  containment failure without starting the target.
+  real next request, an unsent fourth-step tool result that cannot support success, Windows containment
+  failure without starting the target, and production-HTTP bodies that stay inside the same gate.
 - The `v0.1.0` tag remains unchanged. No new tag or Release is created for this review candidate.
 
 ## Not yet verified

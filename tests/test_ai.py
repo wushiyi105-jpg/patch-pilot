@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from patch_pilot.adapters.crypto import SecretBox
 from patch_pilot.adapters.db import Store
-from patch_pilot.adapters.model_api import FakeModelClient
+from patch_pilot.adapters.model_api import FakeModelClient, OpenAICompatibleClient
 from patch_pilot.adapters.runner import RunResult
 from patch_pilot.app.assistant import AssistantService
 from patch_pilot.app.cases import CaseService
@@ -288,6 +290,44 @@ class ScriptedModel:
         return self.responses.pop(0)
 
 
+class RecordingModelServer:
+    """Real HTTP endpoint that records the JSON request bodies it receives."""
+
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = responses
+        self.bodies: list[dict] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args) -> None:  # noqa: A003
+                return
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                outer.bodies.append(payload)
+                content = outer.responses.pop(0)
+                body = json.dumps({"choices": [{"message": {"content": content}}]}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+
 def _tool_json(name: str, arguments: dict, *, patch: str = "", evidence: list[dict] | None = None) -> str:
     return json.dumps(
         {
@@ -343,6 +383,78 @@ def test_exhausted_tool_budget_stops_before_next_observation(tmp_path: Path, mon
     assert task["status"] == "partial"
     assert len(model.calls) == 2
     assert task["result"]["tool_trace"][-1]["sent"] is False
+
+
+def test_production_http_body_bounds_unknown_tool_name(tmp_path: Path) -> None:
+    huge_name = "x" * 7_000
+    server = RecordingModelServer(
+        [
+            _tool_json(huge_name, {}),
+            json.dumps(
+                {
+                    "judgment": {
+                        "root_cause": "boundary",
+                        "severity": "low",
+                        "confidence": 0.5,
+                        "evidence": [{"path": "cart.py", "line": 5, "quote": "if subtotal_cents > 5000:"}],
+                    },
+                    "explanation": "Use the known line.",
+                    "patch": PATCH,
+                    "tool_request": None,
+                }
+            ),
+        ]
+    )
+    try:
+        assistant, store, cases, case, box = make_service(
+            tmp_path, OpenAICompatibleClient(timeout=5)
+        )
+        store.save_ai_config(
+            base_url=server.base_url,
+            model="synthetic",
+            key_ciphertext=box.encrypt("sk-test-1234"),
+            key_last4="1234",
+            version=2,
+            now=now_iso(),
+        )
+        task = run_task(assistant, case["id"])
+        assert task["status"] == "succeeded"
+        assert len(server.bodies) == 2
+        observation = server.bodies[1]["messages"][-1]["content"]
+        assert "not registered" in observation
+        assert huge_name not in observation
+        assert len(observation) < 7_000
+    finally:
+        server.close()
+
+
+def test_production_http_body_stops_at_exhausted_budget(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("patch_pilot.app.assistant.MAX_TASK_TOOL_CHARS", 10)
+    server = RecordingModelServer([_tool_json("list_files", {}), _tool_json("list_files", {})])
+    try:
+        assistant, store, cases, case, box = make_service(
+            tmp_path, OpenAICompatibleClient(timeout=5)
+        )
+        store.save_ai_config(
+            base_url=server.base_url,
+            model="synthetic",
+            key_ciphertext=box.encrypt("sk-test-1234"),
+            key_last4="1234",
+            version=2,
+            now=now_iso(),
+        )
+        task = run_task(assistant, case["id"])
+        assert task["status"] == "partial"
+        assert len(server.bodies) == 2
+        observations = [
+            body["messages"][-1]["content"]
+            for body in server.bodies
+            if body["messages"][-1]["content"].startswith("TOOL_OBSERVATION")
+        ]
+        assert len(observations) == 1
+        assert len(observations[0]) < 200
+    finally:
+        server.close()
 
 
 def test_tool_lines_are_committed_only_after_a_real_request(tmp_path: Path) -> None:
