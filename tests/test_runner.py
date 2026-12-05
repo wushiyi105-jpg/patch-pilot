@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
+import pytest
+
 from patch_pilot.adapters import runner as runner_module
 from patch_pilot.adapters.runner import PytestRunner, _build_env, _combine_output
+from patch_pilot.domain.errors import ValidationError
 
 
 def test_combine_output_accepts_bytes_and_none_on_either_stream() -> None:
@@ -114,3 +118,30 @@ def test_runner_caps_collected_output(tmp_path: Path, monkeypatch) -> None:
     result = PytestRunner(timeout=15).run(str(repo), "python -m pytest -q")
     assert result.status == "red"
     assert "output capped at 10 bytes" in result.log
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows job object only")
+def test_windows_containment_failure_does_not_start_target(tmp_path: Path, monkeypatch) -> None:
+    class FailingJob:
+        def assign(self, process) -> None:
+            raise OSError("assign failed")
+
+        def terminate(self) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(runner_module, "_WindowsJob", FailingJob)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "test_marker.py").write_text(
+        "import pathlib\n\n"
+        "def test_marker():\n"
+        "    pathlib.Path('started-without-containment.txt').write_text('bad')\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError, match="Could not contain"):
+        PytestRunner(timeout=5).run(str(repo), "python -m pytest -q")
+    time.sleep(0.5)
+    assert not (repo / "started-without-containment.txt").exists()

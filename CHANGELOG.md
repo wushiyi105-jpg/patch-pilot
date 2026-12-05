@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.3 — 2026-12-05
+
+- PP1a: one outbound gate now covers successful output, errors, unknown tool names, and the exhausted
+  data budget. Unknown names are bounded before display; the task stops as `partial` when another
+  observation cannot fit. Tool lines enter `sent_lines` only after the next model request is sent, so a
+  fourth-step result that never reaches a fifth request cannot support success.
+- PP5a-W: Windows now waits in a launcher until the process is assigned to the kill-on-close job object,
+  then starts pytest inside that job. Containment failure kills the launcher before the target starts.
+  Added a `windows-latest` CI job with runner lifecycle JUnit.
+
 ## 0.1.2 — 2026-12-05
 
 - PP4a: every product apply/check path now requires the current whole-workspace revision. The manual

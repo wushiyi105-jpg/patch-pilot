@@ -1,11 +1,11 @@
 # Delivery record
 
-This page indexes the 0.1.2 candidate for the four remaining Codex items (PP4a, PP5a, PP1a, PP6a). It
-separates what remote CI proves from what still needs a human or a real model.
+This page indexes the 0.1.3 candidate for the two remaining Codex items (PP1a and PP5a-W). It separates
+what remote CI proves from what still needs a human or a real model.
 
 ## Identity
 
-- Product: Patch Pilot 0.1.2 (review candidate)
+- Product: Patch Pilot 0.1.3 (review candidate)
 - Repository: `https://github.com/wushiyi105-jpg/patch-pilot`
 - Branch: `codex/initial-build`
 - Previous tag: `v0.1.0` at `f3f0b22179491fe7f2c0fc91cc4d75c4bf6a06fe` (not moved)
@@ -14,36 +14,31 @@ separates what remote CI proves from what still needs a human or a real model.
 
 ## Remaining review fixes
 
-- **PP4a:** all product apply/check entries require the current workspace revision. The manual form
-  carries the revision visible when the page was rendered; a missing or stale revision is rejected
-  before patch files or `git apply`. Edited text gets a fresh immutable hash. Lock contention returns a
-  clear conflict.
-- **PP5a:** runner output is capped at 200,000 bytes with a visible marker; descendants are stopped after
-  normal exit, timeout, or error. POSIX uses a retained process group; Windows uses a kill-on-close job
-  object. Intake explains local-user permissions and no OS sandbox before execution.
-- **PP1a:** tool observations are capped at 6,000 characters each and 12,000 characters per task before
-  entering the model conversation. Evidence may cite only lines actually sent; clipped lines cannot pass.
-- **PP6a:** CI artifact allowlist includes the actual `case-record.md`, `case-record.json`, and
-  `loop-summary.json`; no database, key, or evidence-data directory is uploaded.
+- **PP1a:** tool outputs, errors, and unknown tool names all pass one outbound gate before entering a
+  model request. The per-observation cap is 6,000 characters and the task data budget is 12,000
+  characters. If the budget cannot fit another observation, the task stops as `partial`; it does not
+  append an uncounted budget notice. `sent_lines` is committed only after the next model request is
+  actually sent, so an unread fourth-step tool result cannot support `succeeded`.
+- **PP5a-W:** Windows uses a waiting launcher. The runner assigns the launcher to the kill-on-close job
+  object, then releases it with a one-byte stdin handshake; only then does it start pytest. Containment
+  failure kills the launcher before the target starts. The Windows CI job exercises normal parent exit,
+  timeout, output cap, and containment-failure cleanup, and uploads JUnit.
 
 ## CI evidence
 
-- Code commit: `dacf2fa00426281be009455abdb978d01fd2b75c`
-- Same-SHA workflow run: [#47473499111](https://github.com/wushiyi105-jpg/patch-pilot/actions/runs/47473499111),
-  conclusion `success`.
-- Jobs: `source-map (3.10)` 145527416425, `source-map (3.12)` 145527416387, `wheel outside source`
-  145527416112, `ui-evidence` 145527613395.
-- JUnit: 52 tests on each Python version, 0 failures/errors/skipped.
-- Artifacts: `junit-3.10` 15911864600, `junit-3.12` 15912642954, and `ui-evidence` 15912333579
-  (15 PNG + `case-record.md`, `case-record.json`, `loop-summary.json`).
+- Code commit and same-SHA workflow run: recorded in
+  `reviews/patch-pilot-v0.1.0-20261205/DOUBAO_FINAL_REPORT.md` after the remote run.
+- Jobs expected: Linux `source-map` 3.10/3.12, `wheel outside source`, `ui-evidence`, and
+  `windows-runner`.
+- Artifacts expected: Linux `junit-3.10`, `junit-3.12`, `ui-evidence`; Windows `junit-windows`.
 - Remote-only project verification; no local pytest/E2E is claimed for this candidate.
 
 Exact evidence and limits are also recorded in
-`reviews/patch-pilot-v0.1.0-20261205/DOUBAO_REMAINING_REPORT.md`. Do not treat this candidate as accepted
+`reviews/patch-pilot-v0.1.0-20261205/DOUBAO_FINAL_REPORT.md`. Do not treat this candidate as accepted
 before Codex re-review.
 
 ## Limits
 
-- No real model call, real user trial, payment, or retention was verified.
+- No real model call, real user trial, payment, or retention were verified.
 - The copied folder is not an OS sandbox; tests run as the current local user.
 - This is a local workbench, not a hosted service and not an autonomous coding agent.

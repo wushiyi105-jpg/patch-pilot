@@ -30,6 +30,25 @@ jobs:
           path: junit-${{ matrix.python }}.xml
           if-no-files-found: warn
 
+  windows-runner:
+    name: windows-runner
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv sync --locked --extra dev
+      - run: uv run ruff check patch_pilot tests
+      - run: uv run pytest -q tests/test_runner.py --junitxml=junit-windows.xml
+      - name: Upload Windows JUnit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-windows
+          path: junit-windows.xml
+          if-no-files-found: warn
+
   wheel:
     name: wheel outside source
     runs-on: ubuntu-latest

@@ -270,11 +270,159 @@ def test_confirm_rejects_workspace_changed_after_preview(tmp_path: Path) -> None
 
 def test_tool_observation_caps_text_and_tracks_only_sent_lines(tmp_path: Path) -> None:
     assistant, _, _, _, _ = make_service(tmp_path, FakeModelClient())
-    scope = {"sent_lines": {}}
     entries = [("cart.py", number, f"{number}: ", "x" * 1000) for number in range(1, 20)]
-    observation = assistant._line_observation(entries, 6_000, scope)
+    observation, sent = assistant._line_observation(entries, 6_000)
     assert len(observation) <= 6_000
     assert "truncated" in observation
-    sent = scope["sent_lines"]["cart.py"]
-    assert 0 < len(sent) < len(entries)
-    assert all(len(value) <= 1000 for value in sent.values())
+    assert 0 < len(sent["cart.py"]) < len(entries)
+    assert all(len(value) <= 1000 for value in sent["cart.py"].values())
+
+
+class ScriptedModel:
+    def __init__(self, responses: list[str]) -> None:
+        self.responses = responses
+        self.calls: list[list[dict]] = []
+
+    def complete(self, base_url, api_key, model, messages):
+        self.calls.append(json.loads(json.dumps(messages)))
+        return self.responses.pop(0)
+
+
+def _tool_json(name: str, arguments: dict, *, patch: str = "", evidence: list[dict] | None = None) -> str:
+    return json.dumps(
+        {
+            "judgment": {
+                "root_cause": "checking",
+                "severity": "low",
+                "confidence": 0.5,
+                "evidence": evidence or [],
+            },
+            "explanation": "Need one more read.",
+            "patch": patch,
+            "tool_request": {"name": name, "arguments": arguments},
+            "next_action": "Read one more line.",
+        }
+    )
+
+
+def test_unknown_tool_name_is_bounded_before_next_request(tmp_path: Path) -> None:
+    huge_name = "x" * 7_000
+    model = ScriptedModel(
+        [
+            _tool_json(huge_name, {}),
+            json.dumps(
+                {
+                    "judgment": {
+                        "root_cause": "boundary",
+                        "severity": "low",
+                        "confidence": 0.5,
+                        "evidence": [{"path": "cart.py", "line": 5, "quote": "if subtotal_cents > 5000:"}],
+                    },
+                    "explanation": "Use the known line.",
+                    "patch": PATCH,
+                    "tool_request": None,
+                }
+            ),
+        ]
+    )
+    assistant, _, cases, case, _ = make_service(tmp_path, model)
+    task = run_task(assistant, case["id"])
+    assert task["status"] == "succeeded"
+    observation = model.calls[1][-1]["content"]
+    assert "not registered" in observation
+    assert huge_name not in observation
+    assert len(observation) < 7_000
+    assert task["result"]["tool_trace"][0]["sent"] is True
+
+
+def test_exhausted_tool_budget_stops_before_next_observation(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("patch_pilot.app.assistant.MAX_TASK_TOOL_CHARS", 10)
+    model = ScriptedModel([_tool_json("list_files", {}), _tool_json("list_files", {})])
+    assistant, _, cases, case, _ = make_service(tmp_path, model)
+    task = run_task(assistant, case["id"])
+    assert task["status"] == "partial"
+    assert len(model.calls) == 2
+    assert task["result"]["tool_trace"][-1]["sent"] is False
+
+
+def test_tool_lines_are_committed_only_after_a_real_request(tmp_path: Path) -> None:
+    assistant, _, _, _, _ = make_service(tmp_path, FakeModelClient())
+    scope = {"sent_lines": {}, "tool_chars_used": 0}
+    messages: list[dict] = []
+    entries = [("cart.py", 1, "1: ", "line one")]
+    appended = assistant._append_tool_observation(messages, "raw", "", entries, scope)
+    assert appended is not None
+    observation, sent = appended
+    assert scope["sent_lines"] == {}
+    assert scope["tool_chars_used"] == 0
+    assistant._commit_tool_observation(scope, sent, len(observation))
+    assert scope["sent_lines"]["cart.py"][1] == "line one"
+    assert scope["tool_chars_used"] == len(observation)
+
+
+def test_tool_line_is_citable_only_after_the_next_request(tmp_path: Path) -> None:
+    assistant, _, cases, case, _ = make_service(tmp_path, FakeModelClient())
+    workspace = cases.workspace(case["id"])
+    path = workspace / "cart.py"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    lines.extend(f"# filler {number}" for number in range(1, 1_200))
+    lines.append("UNIQUE_BOUNDARY_MARKER = 1")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    unique_line = len(lines)
+    model = ScriptedModel(
+        [
+            _tool_json("read_file", {"path": "cart.py", "start": unique_line - 2, "end": unique_line}),
+            json.dumps(
+                {
+                    "judgment": {
+                        "root_cause": "boundary",
+                        "severity": "low",
+                        "confidence": 0.5,
+                        "evidence": [
+                            {"path": "cart.py", "line": unique_line, "quote": "UNIQUE_BOUNDARY_MARKER = 1"}
+                        ],
+                    },
+                    "explanation": "The line was actually sent.",
+                    "patch": PATCH,
+                    "tool_request": None,
+                }
+            ),
+        ]
+    )
+    assistant2 = AssistantService(
+        assistant.store, cases, assistant.secrets, model, start_workers=False
+    )
+    task = run_task(assistant2, case["id"])
+    assert task["status"] == "succeeded"
+    assert task["result"]["judgment"]["evidence"][0]["line"] == unique_line
+
+
+def test_unsent_fourth_tool_result_cannot_support_success(tmp_path: Path) -> None:
+    assistant, _, cases, case, _ = make_service(tmp_path, FakeModelClient())
+    workspace = cases.workspace(case["id"])
+    path = workspace / "cart.py"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    lines.extend(f"# filler {number}" for number in range(1, 1_200))
+    lines.append("UNIQUE_UNSENT_MARKER = 1")
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    unique_line = len(lines)
+    model = ScriptedModel(
+        [
+            _tool_json("list_files", {}),
+            _tool_json("list_files", {}),
+            _tool_json("list_files", {}),
+            _tool_json(
+                "read_file",
+                {"path": "cart.py", "start": unique_line, "end": unique_line},
+                patch=PATCH,
+                evidence=[{"path": "cart.py", "line": unique_line, "quote": "UNIQUE_UNSENT_MARKER = 1"}],
+            ),
+        ]
+    )
+    assistant2 = AssistantService(
+        assistant.store, cases, assistant.secrets, model, start_workers=False
+    )
+    task = run_task(assistant2, case["id"])
+    assert task["status"] == "partial"
+    assert task["result"]["tool_trace"][-1]["sent"] is False
+    assert any("was not provided" in item for item in task["result"]["problems"])

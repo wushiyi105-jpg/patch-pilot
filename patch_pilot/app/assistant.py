@@ -219,6 +219,9 @@ class AssistantService:
             trace: list[dict[str, Any]] = []
             messages = self._initial_messages(scope)
             final: dict[str, Any] | None = None
+            unread_tool = False
+            pending_sent: dict[str, dict[int, str]] | None = None
+            pending_chars = 0
             for step in range(4):
                 if self.store.is_cancelled(task_id):
                     self.store.finish_task(
@@ -230,6 +233,12 @@ class AssistantService:
                 if not self.store.reserve_call(task_id, owner, now_iso(), _future()):
                     break
                 raw = self.model.complete(config["base_url"], self._key(config), config["model"], messages)
+                if pending_sent is not None:
+                    self._commit_tool_observation(scope, pending_sent, pending_chars)
+                    if trace:
+                        trace[-1]["sent"] = True
+                    pending_sent = None
+                    pending_chars = 0
                 if self.store.is_cancelled(task_id):
                     self.store.finish_task(
                         task_id, owner, "cancelled", result=None, error="Cancelled by the user", now=now_iso()
@@ -238,20 +247,46 @@ class AssistantService:
                 data = self._parse(raw)
                 request = data.get("tool_request")
                 if request:
-                    observation = self._execute_tool(task["case_id"], request, scope)
+                    if step + 1 >= 4:
+                        # There is no fifth model call: do not pretend the result was read.
+                        trace.append(
+                            {
+                                "step": step + 1,
+                                "request": request,
+                                "observation": "",
+                                "sent": False,
+                                "next_action": str(data.get("next_action", ""))[:300],
+                            }
+                        )
+                        final = data
+                        unread_tool = True
+                        break
+                    text, entries = self._execute_tool(task["case_id"], request, scope)
+                    appended = self._append_tool_observation(messages, raw, text, entries, scope)
+                    if appended is None:
+                        # The task-wide data budget cannot fit another observation. Keep it
+                        # in the trace, but never mark unsent text as model-visible.
+                        trace.append(
+                            {
+                                "step": step + 1,
+                                "request": request,
+                                "observation": truncate(text, 2_000),
+                                "sent": False,
+                                "next_action": str(data.get("next_action", ""))[:300],
+                            }
+                        )
+                        final = data
+                        unread_tool = True
+                        break
+                    observation, pending_sent = appended
+                    pending_chars = len(observation)
                     trace.append(
                         {
                             "step": step + 1,
                             "request": request,
                             "observation": truncate(observation, 2_000),
+                            "sent": False,
                             "next_action": str(data.get("next_action", ""))[:300],
-                        }
-                    )
-                    messages.append({"role": "assistant", "content": raw})
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": "TOOL_OBSERVATION\n" + observation + "\nContinue with the JSON contract.",
                         }
                     )
                     if not self.store.save_checkpoint(
@@ -268,6 +303,7 @@ class AssistantService:
                         "step": step + 1,
                         "request": None,
                         "observation": "",
+                        "sent": False,
                         "next_action": str(data.get("next_action", ""))[:300],
                     }
                 )
@@ -284,7 +320,9 @@ class AssistantService:
                 )
                 return
             self._check_workspace(task["case_id"], scope)
-            result, status = self._finalize(task["case_id"], final, trace, scope)
+            result, status = self._finalize(
+                task["case_id"], final, trace, scope, force_partial=unread_tool
+            )
             if self.store.is_cancelled(task_id):
                 status = "cancelled"
             self.store.finish_task(task_id, owner, status, result=result, error=result.get("error"), now=now_iso())
@@ -375,15 +413,14 @@ class AssistantService:
         self,
         entries: list[tuple[str, int, str, str]],
         limit: int,
-        scope: dict[str, Any],
-    ) -> str:
-        """Send only complete or explicitly clipped lines and record what was sent."""
+    ) -> tuple[str, dict[str, dict[int, str]]]:
+        """Render complete or explicitly clipped lines and report only those lines."""
         marker = f"\n… tool output truncated at {limit} characters"
         body_limit = max(0, limit - len(marker))
         chunks: list[str] = []
+        sent: dict[str, dict[int, str]] = {}
         used = 0
         truncated = False
-        sent = scope.setdefault("sent_lines", {})
         for path, number, prefix, line_text in entries:
             separator = 1 if chunks else 0
             available = body_limit - used - separator
@@ -397,42 +434,81 @@ class AssistantService:
                 if sent_text:
                     sent.setdefault(path, {})[number] = sent_text
                 chunks.append(fragment)
-                used += separator + len(fragment)
                 truncated = True
                 break
             chunks.append(rendered)
             used += separator + len(rendered)
             sent.setdefault(path, {})[number] = line_text
         if not chunks:
-            return "TOOL_BUDGET: no tool text fits the remaining budget"
+            return "", {}
         observation = "\n".join(chunks)
         if truncated:
             observation += marker
-        return observation
+        return observation, sent
 
-    def _execute_tool(self, case_id: str, request: Any, scope: dict[str, Any]) -> str:
+    def _append_tool_observation(
+        self,
+        messages: list[dict],
+        raw: str,
+        text: str,
+        entries: list[tuple[str, int, str, str]],
+        scope: dict[str, Any],
+    ) -> tuple[str, dict[str, dict[int, str]]] | None:
+        """Queue a bounded observation; commit its lines only after the next model call."""
+        remaining = MAX_TASK_TOOL_CHARS - int(scope.get("tool_chars_used", 0))
+        if remaining <= 0:
+            return None
+        limit = min(MAX_TOOL_OBSERVATION_CHARS, remaining)
+        if entries:
+            observation, sent = self._line_observation(entries, limit)
+        else:
+            observation = self._clip_tool_text(text, limit)
+            sent = {}
+        if not observation:
+            return None
+        messages.append({"role": "assistant", "content": raw})
+        messages.append(
+            {
+                "role": "user",
+                "content": "TOOL_OBSERVATION\n" + observation + "\nContinue with the JSON contract.",
+            }
+        )
+        return observation, sent
+
+    def _commit_tool_observation(
+        self,
+        scope: dict[str, Any],
+        sent: dict[str, dict[int, str]],
+        chars: int,
+    ) -> None:
+        scope["tool_chars_used"] = int(scope.get("tool_chars_used", 0)) + chars
+        for path, lines in sent.items():
+            target = scope.setdefault("sent_lines", {}).setdefault(path, {})
+            for number, line_text in lines.items():
+                target[number] = line_text
+
+    def _execute_tool(
+        self, case_id: str, request: Any, scope: dict[str, Any]
+    ) -> tuple[str, list[tuple[str, int, str, str]]]:
         self._check_workspace(case_id, scope)
         workspace = self.cases.workspace(case_id)
         if not isinstance(request, dict) or not isinstance(request.get("name"), str):
-            return "TOOL_ERROR: tool request must contain a name"
+            return "TOOL_ERROR: tool request must contain a name", []
         name = request["name"]
+        safe_name = name if len(name) <= 80 else name[:79] + "…"
         arguments = request.get("arguments") or {}
         if not isinstance(arguments, dict):
-            return "TOOL_ERROR: arguments must be an object"
+            return "TOOL_ERROR: arguments must be an object", []
         allowed = set(scope.get("files", []))
         if not allowed:
-            return "TOOL_ERROR: the confirmed scope is empty"
-        remaining = MAX_TASK_TOOL_CHARS - int(scope.get("tool_chars_used", 0))
-        if remaining <= 0:
-            return "TOOL_BUDGET: the task-wide tool observation budget is exhausted"
-        limit = min(MAX_TOOL_OBSERVATION_CHARS, remaining)
+            return "TOOL_ERROR: the confirmed scope is empty", []
         try:
             if name == "list_files":
-                observation = self._clip_tool_text(json.dumps(sorted(allowed)), limit)
+                return json.dumps(sorted(allowed)), []
             elif name == "read_file":
                 relative = str(arguments.get("path", ""))
                 if relative not in allowed:
-                    return "TOOL_ERROR: path is outside the confirmed scope"
+                    return "TOOL_ERROR: path is outside the confirmed scope", []
                 start = max(1, int(arguments.get("start", 1)))
                 end = min(start + 79, int(arguments.get("end", start + 79)))
                 text = read_text_file(workspace, relative, limit=MAX_FILE_BYTES)
@@ -442,14 +518,14 @@ class AssistantService:
                     (relative, number, f"{number}: ", lines[number - 1])
                     for number in range(start, min(end, len(lines)) + 1)
                 ]
-                observation = self._line_observation(entries, limit, scope)
+                return "", entries
             elif name == "search_text":
                 query = str(arguments.get("query", "")).strip()
                 if not query or len(query) > 120:
-                    return "TOOL_ERROR: query must be 1-120 characters"
+                    return "TOOL_ERROR: query must be 1-120 characters", []
                 selected = [str(arguments["path"])] if arguments.get("path") else sorted(allowed)
                 if any(relative not in allowed for relative in selected):
-                    return "TOOL_ERROR: search path is outside the confirmed scope"
+                    return "TOOL_ERROR: search path is outside the confirmed scope", []
                 entries: list[tuple[str, int, str, str]] = []
                 for relative in selected:
                     path = resolve_under(workspace, relative)
@@ -467,21 +543,23 @@ class AssistantService:
                                 break
                     if len(entries) >= MAX_SEARCH_MATCHES:
                         break
-                observation = (
-                    self._line_observation(entries, limit, scope) if entries else "No matches"
-                )
+                return ("", entries) if entries else ("No matches", [])
             else:
-                return f"TOOL_ERROR: tool {name} is not registered"
+                return f"TOOL_ERROR: tool {safe_name} is not registered", []
         except (ValidationError, ValueError, OSError) as exc:
             message = str(exc)
             if "File not found" in message:
-                return "MISSING_FILE: " + message
-            return "TOOL_ERROR: " + message
-        scope["tool_chars_used"] = int(scope.get("tool_chars_used", 0)) + len(observation)
-        return observation
+                return "MISSING_FILE: " + message, []
+            return "TOOL_ERROR: " + message, []
 
     def _finalize(
-        self, case_id: str, data: dict[str, Any], trace: list[dict[str, Any]], scope: dict[str, Any]
+        self,
+        case_id: str,
+        data: dict[str, Any],
+        trace: list[dict[str, Any]],
+        scope: dict[str, Any],
+        *,
+        force_partial: bool = False,
     ) -> tuple[dict[str, Any], str]:
         judgment = data.get("judgment") if isinstance(data.get("judgment"), dict) else {}
         evidence = judgment.get("evidence") if isinstance(judgment.get("evidence"), list) else []
@@ -520,6 +598,8 @@ class AssistantService:
             except ValidationError as exc:
                 patch_check = {"ok": False, "detail": str(exc)}
                 problems.append(str(exc))
+        if force_partial:
+            problems.append("The last tool observation was not sent to the model")
         needs_review = bool(data.get("needs_review")) or bool(problems) or not patch.strip() or not patch_check["ok"]
         result = {
             "judgment": normalized_judgment,

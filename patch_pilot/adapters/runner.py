@@ -20,6 +20,17 @@ MAX_SECONDS = 30
 MAX_OUTPUT_BYTES = 200_000
 MAX_LOG_CHARS = 20_000
 
+# Windows starts this launcher first, assigns it to the job, then releases it with
+# one byte on stdin. The launcher only then starts pytest, so the target (and any
+# process it spawns) is already inside the job when it gets its first instruction.
+_WINDOWS_LAUNCHER = (
+    "import subprocess, sys\n"
+    "sys.stdin.buffer.read(1)\n"
+    "sys.stdin.close()\n"
+    "proc = subprocess.Popen([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider'])\n"
+    "raise SystemExit(proc.wait())\n"
+)
+
 if os.name == "nt":
     import ctypes
     from ctypes import wintypes
@@ -198,9 +209,15 @@ class PytestRunner:
             kwargs: dict[str, object] = {}
             if os.name != "nt":
                 kwargs["start_new_session"] = True
+            launch = (
+                [sys.executable, "-c", _WINDOWS_LAUNCHER]
+                if os.name == "nt"
+                else [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"]
+            )
             process = subprocess.Popen(
-                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider"],
+                launch,
                 cwd=root,
+                stdin=subprocess.PIPE if os.name == "nt" else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 env=env,
@@ -215,9 +232,19 @@ class PytestRunner:
                     try:
                         job = _WindowsJob()
                         job.assign(process)
+                        if process.stdin is None:
+                            raise OSError("The Windows launcher stdin pipe is unavailable")
+                        process.stdin.write(b"1")
+                        process.stdin.flush()
+                        process.stdin.close()
                     except OSError as exc:
+                        if process.stdin is not None and not process.stdin.closed:
+                            process.stdin.close()
                         process.kill()
                         process.wait(timeout=5)
+                        if job is not None:
+                            job.close()
+                            job = None
                         raise ValidationError(
                             f"Could not contain the verification process with a Windows job object: {exc}"
                         ) from exc
@@ -256,6 +283,8 @@ class PytestRunner:
                     for reader in readers:
                         reader.join(timeout=5)
             finally:
+                if process.stdin is not None and not process.stdin.closed:
+                    process.stdin.close()
                 if job is not None:
                     job.close()
             output = b"".join(chunks).decode("utf-8", "replace")
