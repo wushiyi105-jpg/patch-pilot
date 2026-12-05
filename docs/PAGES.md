@@ -69,3 +69,10 @@ bench uses a 12-column grid: 7 columns for failure, 5 for diff, with a narrow ca
 - The file picker is a text path plus checkbox confirmation, not a drag-only interaction.
 - Buttons and links use product verbs: `Copy case`, `Run tests`, `Generate patch`, `Check and apply`,
   `Export record`, `Cancel task`.
+
+## 0.2 review bay
+
+- GET/POST `/app/cases/{id}/review`: file-level, numbered unified-diff review; POST preserves the original editing revision and does not mutate or execute. Stale revisions cannot be applied from the review page.
+- GET `/app/cases/{id}/attempts/{attempt}`: case-owned historical patch and output alongside imported baseline.
+- GET `/app/cases/{id}/attempts/{attempt}/patch.diff`: exact recorded patch download.
+- The existing bench and assistant expose these pages; four-width browser evidence includes the review and historical record.

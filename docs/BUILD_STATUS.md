@@ -1,5 +1,10 @@
 # Build status
 
+## Focus candidate 0.2.0
+
+Codex-owned iteration from accepted cf0b10f, retaining all closed PP fixes. Review pages and attempt downloads are implemented on codex/product-focus-20261205; final CI identity is recorded in the portfolio focus review. No local project tests or real provider keys are used. The copied workspace is still not an OS sandbox.
+
+
 Version 0.1.4 · review candidate for the two remaining Codex items (PP1a-R and PP5a-W2). This is
 not a commercial acceptance record.
 

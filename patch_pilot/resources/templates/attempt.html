@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Attempt record — {{ case.title }}{% endblock %}
+{% block content %}
+<div class="review-topline"><a href="/app/cases/{{ case.id }}#attempts-title">← All attempts</a><span class="kicker">RECORDED ATTEMPT / {{ attempt.id }}</span></div>
+<section class="section-head"><div><p class="kicker">PATCH + OUTCOME / KEPT TOGETHER</p><h1>{{ case.title }}</h1><p>{{ attempt.created_at|short_dt }} · historical record; the current workspace may have changed.</p></div><span class="badge {{ attempt.status|status_class }}">{{ attempt.status|status_label }}</span></section>
+<div class="review-fingerprint"><span>PATCH SHA-256</span><code>{{ review.sha256 }}</code><a href="/app/cases/{{ case.id }}/attempts/{{ attempt.id }}/patch.diff">Download patch.diff</a></div>
+<div class="bench verification-comparison">
+  <section class="pane"><div class="pane-head"><h2>Imported baseline</h2><span class="badge {{ case.baseline_status|status_class }}">{{ case.baseline_status|status_label }}</span></div><pre class="code log">{{ case.initial_log or 'No baseline output was recorded.' }}</pre></section>
+  <section class="pane"><div class="pane-head"><h2>This attempt</h2><span class="badge {{ attempt.status|status_class }}">{{ attempt.status|status_label }}</span></div><pre class="code log">{{ attempt.log }}</pre></section>
+</div>
+<p class="review-boundary">The baseline is the imported case baseline, not proof of a matching test set or a new verification run. This page never reruns or reapplies the patch.</p>
+{% for warning in review.warnings %}<div class="notice warn">{{ warning }}</div>{% endfor %}
+{% include "partials/diff_review.html" %}
+<details class="context-drawer"><summary>Original recorded patch</summary><pre class="code diff">{{ attempt.patch_text }}</pre></details>
+{% endblock %}

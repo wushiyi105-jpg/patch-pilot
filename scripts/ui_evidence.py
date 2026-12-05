@@ -122,6 +122,27 @@ def main() -> int:
             page.screenshot(path=str(OUT / "07-task-result-360.png"), full_page=True)
 
             page.set_viewport_size({"width": 1280, "height": 900})
+            task_url = page.url
+            before_review = page.request.get(f"{case_url}/export?format=json").json()
+            calls_before_review = len(model_state.requests)
+            focus_checks = []
+            page.get_by_role("link", name="Review changes by file").click()
+            page.get_by_role("button", name="Check and apply reviewed patch").wait_for()
+            assert page.locator(".diff-added").count() >= 1
+            for width in (1280, 768, 390, 360):
+                page.set_viewport_size({"width": width, "height": 900})
+                overflow = page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")
+                focus_checks.append({"page": "review", "width": width, "overflow": overflow})
+                assert not overflow
+                page.screenshot(path=str(OUT / f"focus-review-{width}.png"), full_page=True)
+            after_review = page.request.get(f"{case_url}/export?format=json").json()
+            review_read_only = (before_review["case"] == after_review["case"]
+                                and before_review["attempts"] == after_review["attempts"]
+                                and before_review["diff"] == after_review["diff"]
+                                and calls_before_review == len(model_state.requests))
+            assert review_read_only
+            page.goto(task_url, wait_until="networkidle")
+            page.set_viewport_size({"width": 1280, "height": 900})
             page.get_by_role("button", name="Check and apply this patch").click()
             page.wait_for_url("**/app/cases/**")
             page.get_by_text("Verified").first.wait_for(timeout=45_000)
@@ -149,6 +170,31 @@ def main() -> int:
             (OUT / "case-record.json").write_text(
                 json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8"
             )
+
+            attempt_id = record["attempts"][0]["id"]
+            attempt_url = f"{case_url}/attempts/{attempt_id}"
+            page.goto(attempt_url, wait_until="networkidle")
+            assert "This attempt" in page.content()
+            for width in (1280, 768, 390, 360):
+                page.set_viewport_size({"width": width, "height": 900})
+                overflow = page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")
+                focus_checks.append({"page": "attempt", "width": width, "overflow": overflow})
+                assert not overflow
+                page.screenshot(path=str(OUT / f"focus-attempt-{width}.png"), full_page=True)
+            patch_download = page.request.get(attempt_url + "/patch.diff")
+            assert patch_download.ok
+            assert patch_download.text() == record["attempts"][0]["patch_text"]
+            patch_bytes = patch_download.body()
+            (OUT / "attempt.diff").write_bytes(patch_bytes)
+            (OUT / "focus-review-summary.json").write_text(json.dumps({
+                "case_id": record["case"]["id"], "attempt_id": attempt_id,
+                "status": record["attempts"][0]["status"],
+                "download_bytes": len(patch_bytes), "download_sha256": hashlib.sha256(patch_bytes).hexdigest(),
+                "viewports": focus_checks,
+                "review_is_read_only": review_read_only,
+            }, indent=2), encoding="utf-8")
+            page.goto(case_url, wait_until="networkidle")
+            page.set_viewport_size({"width": 1280, "height": 900})
 
             page.get_by_role("button", name="Reset workspace").click()
             page.wait_for_url("**/app/cases/**")

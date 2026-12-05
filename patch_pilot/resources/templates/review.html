@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}Patch review — {{ case.title }}{% endblock %}
+{% block content %}
+<div class="review-topline"><a href="/app/cases/{{ case.id }}">← Repair bench</a><span class="kicker">REVIEW BAY / {{ case.id[-4:] }}</span></div>
+<section class="section-head"><div><p class="kicker">READ THE CHANGE BEFORE THE RUN</p><h1>Patch review</h1><p>{{ case.title }}</p></div><div class="review-total"><strong>{{ review.files|length }}</strong> files <b class="plus">+{{ review.added }}</b> <b class="minus">−{{ review.removed }}</b></div></section>
+<div class="review-fingerprint"><span>PATCH SHA-256</span><code>{{ review.sha256 }}</code></div>
+<p class="review-boundary">This is a read-only presentation, not a successful apply or test. Review the original diff and confirm the existing patch gate before any workspace change.</p>
+{% if stale %}<div class="notice warn"><strong>Workspace changed since this draft was prepared.</strong> Reopen the bench and review against the current revision. Applying this stale draft is disabled.</div>{% endif %}
+{% for warning in review.warnings %}<div class="notice warn" role="status">{{ warning }}</div>{% endfor %}
+{% include "partials/diff_review.html" %}
+<details class="context-drawer"><summary>Original unified diff</summary><pre class="code diff">{{ patch }}</pre></details>
+{% if can_apply %}
+<section class="review-confirm"><div><p class="kicker">EXPLICIT ACTION / COPIED WORKSPACE</p><h2>Run the patch gate</h2><p>The exact reviewed bytes are checked, applied, and verified with the fixed test command. Tests run as your local user.</p></div><form method="post" action="/app/cases/{{ case.id }}/apply"><input type="hidden" name="base_revision" value="{{ base_revision }}"><input type="hidden" name="patch_hash" value="{{ review.sha256 }}"><textarea name="patch" hidden>{{ patch }}</textarea><button class="button primary" type="submit">Check and apply reviewed patch</button></form></section>
+{% else %}<p class="empty-inline">No workspace changes are available from this view. <a href="/app/cases/{{ case.id }}#apply-title">Edit a patch in the bench</a>.</p>{% endif %}
+{% endblock %}

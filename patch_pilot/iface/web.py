@@ -20,6 +20,7 @@ from patch_pilot.app.assistant import AssistantService
 from patch_pilot.app.cases import CaseService
 from patch_pilot.domain.errors import PatchPilotError, ValidationError
 from patch_pilot.domain.rules import host_of, list_text_files, now_iso, summarize_pytest
+from patch_pilot.domain.review import review_patch
 from patch_pilot.paths import STATIC_DIR, TEMPLATES_DIR, db_path, resolve_data_dir, secret_key_path
 
 STATUS_LABELS = {
@@ -84,7 +85,7 @@ def create_app(
         model_client = FakeModelClient() if os.environ.get("PATCH_PILOT_MOCK_MODEL") == "1" else OpenAICompatibleClient()
     assistant = AssistantService(store, cases, secrets, model_client, start_workers=start_workers)
 
-    app = FastAPI(title="Patch Pilot", version="0.1.4")
+    app = FastAPI(title="Patch Pilot", version="0.2.0")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["status_label"] = _status_label
@@ -118,7 +119,7 @@ def create_app(
 
     @app.get("/health")
     def health() -> JSONResponse:
-        return JSONResponse({"status": "ok", "cases": store.stats()["cases"], "version": "0.1.4"})
+        return JSONResponse({"status": "ok", "cases": store.stats()["cases"], "version": "0.2.0"})
 
     @app.get("/", response_class=HTMLResponse)
     def landing(request: Request):
@@ -170,6 +171,51 @@ def create_app(
             file_count=cases.file_count(case_id),
             workspace_revision=cases.workspace_revision(case_id),
         )
+
+    def patch_review_page(request: Request, case: dict, patch: str, base_revision: str = ""):
+        stale = bool(base_revision and base_revision != cases.workspace_revision(case["id"]))
+        return render(request, "review.html", case=case, patch=patch, review=review_patch(patch),
+                      base_revision=base_revision, stale=stale, can_apply=bool(base_revision and patch.strip() and not stale))
+
+    @app.get("/app/cases/{case_id}/review", response_class=HTMLResponse)
+    def review_page(request: Request, case_id: str, task_id: str = ""):
+        case = store.get_case(case_id)
+        if not case:
+            return render(request, "not_found.html", status_code=404, message="Case not found")
+        if task_id:
+            task = store.get_task(task_id)
+            if not task or task["case_id"] != case_id:
+                return render(request, "not_found.html", status_code=404, message="Task not found in this case")
+            result = task.get("result") or {}
+            return patch_review_page(request, case, result.get("patch", ""), result.get("base_revision", ""))
+        return patch_review_page(request, case, case.get("patch_text", ""))
+
+    @app.post("/app/cases/{case_id}/review", response_class=HTMLResponse)
+    async def preview_patch_review(request: Request, case_id: str):
+        case = store.get_case(case_id)
+        if not case:
+            return render(request, "not_found.html", status_code=404, message="Case not found")
+        form = await request.form()
+        patch = str(form.get("patch", ""))
+        if len(patch.encode("utf-8")) > 60_000:
+            return render(request, "not_found.html", status_code=422, message="Patch exceeds the 60 KB review budget")
+        return patch_review_page(request, case, patch, str(form.get("base_revision", "")))
+
+    @app.get("/app/cases/{case_id}/attempts/{attempt_id}", response_class=HTMLResponse)
+    def attempt_page(request: Request, case_id: str, attempt_id: str):
+        case = store.get_case(case_id)
+        attempt = store.get_attempt(attempt_id)
+        if not case or not attempt or attempt["case_id"] != case_id:
+            return render(request, "not_found.html", status_code=404, message="Attempt not found in this case")
+        return render(request, "attempt.html", case=case, attempt=attempt, review=review_patch(attempt["patch_text"]))
+
+    @app.get("/app/cases/{case_id}/attempts/{attempt_id}/patch.diff")
+    def attempt_patch(case_id: str, attempt_id: str):
+        attempt = store.get_attempt(attempt_id)
+        if not store.get_case(case_id) or not attempt or attempt["case_id"] != case_id:
+            return Response("Attempt not found in this case", status_code=404)
+        return Response(attempt["patch_text"], media_type="text/plain; charset=utf-8",
+                        headers={"Content-Disposition": f'attachment; filename="patch-{attempt_id}.diff"'})
 
     @app.post("/app/cases/{case_id}/run")
     def run_case(case_id: str):

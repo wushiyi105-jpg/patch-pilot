@@ -1,0 +1,18 @@
+<div class="review-layout">
+  <nav class="review-file-list" aria-label="Changed files"><p class="kicker">CHANGED FILES / {{ review.files|length }}</p>{% for file in review.files %}<a href="#file-{{ loop.index }}"><span>{{ file.path }}</span><small><b class="plus">+{{ file.added }}</b> <b class="minus">−{{ file.removed }}</b></small></a>{% endfor %}</nav>
+  <div class="review-files">
+  {% for file in review.files %}
+    <section class="review-file" id="file-{{ loop.index }}" aria-labelledby="file-title-{{ loop.index }}">
+      <header><h2 id="file-title-{{ loop.index }}">{{ file.path }}</h2><span><b class="plus">+{{ file.added }}</b> <b class="minus">−{{ file.removed }}</b></span></header>
+      {% if file.old_path != file.path %}<p class="pane-note">Previous path: {{ file.old_path }}</p>{% endif %}
+      {% if file.metadata %}<details class="review-meta"><summary>File metadata</summary><pre>{{ file.metadata|join('\n') }}</pre></details>{% endif %}
+      {% for hunk in file.hunks %}
+      <div class="hunk-header">{{ hunk.header }}</div>
+      <div class="diff-lines" role="region" aria-label="Diff lines for {{ file.path }}" tabindex="0">
+        <table><thead class="sr-only"><tr><th>Old line</th><th>New line</th><th>Change</th><th>Code</th></tr></thead><tbody>{% for line in hunk.lines %}<tr class="diff-{{ line.kind }}"><td class="line-number">{{ line.old if line.old is not none else '' }}</td><td class="line-number">{{ line.new if line.new is not none else '' }}</td><td class="line-sign" aria-label="{{ line.kind }}">{{ '+' if line.kind == 'added' else '−' if line.kind == 'removed' else ' ' }}</td><td class="line-code"><code>{{ line.text }}</code></td></tr>{% endfor %}</tbody></table>
+      </div>
+      {% endfor %}
+    </section>
+  {% else %}<div class="notice warn"><strong>No text hunks to display.</strong> Open the original diff below; nothing has been applied.</div>{% endfor %}
+  </div>
+</div>

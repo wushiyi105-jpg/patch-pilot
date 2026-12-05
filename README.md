@@ -6,7 +6,7 @@ Patch Pilot is a local workbench for one narrow job: take a small Python reposit
 turn the failure into a reviewable unified diff, apply that diff to a throwaway copy, and keep the
 verification log beside the patch.
 
-Version 0.1.4 is a review candidate with remote CI on the last code commit; real model quality and
+Version 0.2.0 is a review candidate with remote CI on the last code commit; real model quality and
 real-user retention are not verified. See [build status](docs/BUILD_STATUS.md) and
 [delivery record](docs/DELIVERY.md).
 
@@ -73,3 +73,9 @@ storage, the patch gate, and reset/export consistency.
 - [References and licence notes](docs/REFERENCES.md)
 - [Build status](docs/BUILD_STATUS.md)
 - [Delivery record](docs/DELIVERY.md)
+
+## File-by-file review and attempt records
+
+Use **Review by file first** on an edited patch, or **Review changes by file** on an assistant draft. The review shows old/new line numbers, additions, removals, source metadata and a SHA-256 identity. It makes no workspace change. Confirming the reviewed patch still uses the existing revision/hash check, apply check and fixed test command.
+
+Open an attempt from the bench to compare its recorded output with the imported baseline and download the exact recorded patch. Attempt records remain available after reset. This view does not claim a new run or test-set equivalence.

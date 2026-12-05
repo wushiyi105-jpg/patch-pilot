@@ -2,7 +2,7 @@ name: patch-pilot-ci
 
 on:
   push:
-    branches: ["codex/initial-build"]
+    branches: ["codex/**"]
   pull_request:
   workflow_dispatch:
 
@@ -111,4 +111,19 @@ jobs:
             artifacts/ui/case-record.md
             artifacts/ui/case-record.json
             artifacts/ui/loop-summary.json
+            artifacts/ui/attempt.diff
+            artifacts/ui/focus-review-summary.json
+          if-no-files-found: warn
+      - name: Upload compact focus evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: focus-evidence
+          path: |
+            artifacts/ui/focus-review-1280.png
+            artifacts/ui/focus-review-360.png
+            artifacts/ui/focus-attempt-1280.png
+            artifacts/ui/focus-attempt-360.png
+            artifacts/ui/focus-review-summary.json
+            artifacts/ui/attempt.diff
           if-no-files-found: warn

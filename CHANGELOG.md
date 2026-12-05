@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — focused review workflow
+
+- Add file navigation, old/new line numbers and hunk diagnostics for read-only patch review.
+- Keep original workspace revision and reviewed patch hash through explicit apply confirmation.
+- Add case-scoped attempt pages, preserved baseline/output comparison and exact patch downloads.
+- Extend remote behavioral and four-width Chromium evidence without changing the runner or model execution gates.
+
+
 ## 0.1.4 — 2026-12-05
 
 - PP1a-R: the exact model response is retained in a local audit table, but it is no longer replayed

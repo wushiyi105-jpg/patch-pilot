@@ -23,6 +23,7 @@
 </div>
 {% endif %}
 
+<nav class="repair-route" aria-label="Repair workflow"><a href="#failure-title"><span>01</span> Inspect failure</a><a href="/app/cases/{{ case.id }}/review"><span>02</span> Review changes</a><a href="#attempts-title"><span>03</span> Verify &amp; compare</a><a href="/app/cases/{{ case.id }}/export?format=markdown"><span>04</span> Export record</a></nav>
 <div class="bench">
   <section class="pane failure-pane" aria-labelledby="failure-title">
     <div class="pane-head">
@@ -57,6 +58,7 @@
     </label>
     <div class="form-actions">
       <button class="button primary" type="submit">Check and apply</button>
+      <button class="button secondary" type="submit" formaction="/app/cases/{{ case.id }}/review">Review by file first</button>
       <button class="button ghost" type="submit" formaction="/app/cases/{{ case.id }}/reset">Reset workspace</button>
     </div>
   </form>
@@ -78,6 +80,7 @@
         <span class="attempt-toggle">open log</span>
       </summary>
       <div class="attempt-body">
+        <p><a class="button secondary" href="/app/cases/{{ case.id }}/attempts/{{ attempt.id }}">Open patch and verification record →</a></p>
         <pre class="code diff">{{ attempt.patch_text }}</pre>
         <pre class="code log">{{ attempt.log }}</pre>
       </div>

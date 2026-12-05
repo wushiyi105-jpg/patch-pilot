@@ -72,6 +72,7 @@
   <div>
     <p class="kicker">03 / GENERATED DIFF</p>
     <h2>Review before apply</h2>
+    <p><a class="button secondary" href="/app/cases/{{ task.case_id }}/review?task_id={{ task.id }}">Review changes by file →</a></p>
     <p>{{ task.result.patch_check.detail }}</p>
   </div>
   <form method="post" action="/app/cases/{{ task.case_id }}/apply" class="patch-form">
