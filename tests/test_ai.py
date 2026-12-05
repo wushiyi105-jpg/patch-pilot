@@ -387,9 +387,13 @@ def test_exhausted_tool_budget_stops_before_next_observation(tmp_path: Path, mon
 
 def test_production_http_body_bounds_unknown_tool_name(tmp_path: Path) -> None:
     huge_name = "x" * 7_000
+    huge_extra = "Z" * 7_000
+    first = json.loads(_tool_json(huge_name, {"payload": huge_extra}))
+    first["unexpected_field"] = huge_extra
+    first["judgment"]["unexpected_quote"] = huge_extra
     server = RecordingModelServer(
         [
-            _tool_json(huge_name, {}),
+            json.dumps(first),
             json.dumps(
                 {
                     "judgment": {
@@ -420,10 +424,18 @@ def test_production_http_body_bounds_unknown_tool_name(tmp_path: Path) -> None:
         task = run_task(assistant, case["id"])
         assert task["status"] == "succeeded"
         assert len(server.bodies) == 2
-        observation = server.bodies[1]["messages"][-1]["content"]
-        assert "not registered" in observation
-        assert huge_name not in observation
-        assert len(observation) < 7_000
+        body = server.bodies[1]
+        serialized = json.dumps(body, ensure_ascii=False)
+        assert huge_name not in serialized
+        assert huge_extra not in serialized
+        assert "not registered" in body["messages"][-1]["content"]
+        assert all(len(str(item.get("content", ""))) <= 12_000 for item in body["messages"])
+        assert sum(len(str(item.get("content", ""))) for item in body["messages"]) <= 60_000
+        assert len(serialized) < 70_000
+        raws = store.list_raw_responses(task["id"])
+        assert len(raws) == 2
+        assert huge_name in raws[0]["content"]
+        assert huge_extra in raws[0]["content"]
     finally:
         server.close()
 
@@ -462,7 +474,7 @@ def test_tool_lines_are_committed_only_after_a_real_request(tmp_path: Path) -> N
     scope = {"sent_lines": {}, "tool_chars_used": 0}
     messages: list[dict] = []
     entries = [("cart.py", 1, "1: ", "line one")]
-    appended = assistant._append_tool_observation(messages, "raw", "", entries, scope)
+    appended = assistant._append_tool_observation(messages, {"next_action": "read"}, "", entries, scope)
     assert appended is not None
     observation, sent = appended
     assert scope["sent_lines"] == {}

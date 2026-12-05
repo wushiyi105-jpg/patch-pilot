@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "patch-pilot"
-version = "0.1.3"
+version = "0.1.4"
 description = "A local workbench for turning a small-repository test failure into a reviewed patch."
 readme = "README.md"
 requires-python = ">=3.10"

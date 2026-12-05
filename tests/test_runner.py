@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -118,6 +120,36 @@ def test_runner_caps_collected_output(tmp_path: Path, monkeypatch) -> None:
     result = PytestRunner(timeout=15).run(str(repo), "python -m pytest -q")
     assert result.status == "red"
     assert "output capped at 10 bytes" in result.log
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows launcher only")
+def test_windows_launcher_requires_exact_token(tmp_path: Path) -> None:
+    repo = tmp_path / "launcher"
+    repo.mkdir()
+    marker = repo / "launcher-target-started.txt"
+    (repo / "test_marker.py").write_text(
+        "import pathlib\n\n"
+        "def test_marker():\n"
+        "    pathlib.Path('launcher-target-started.txt').write_text('started')\n",
+        encoding="utf-8",
+    )
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    env = _build_env(repo, str(tmp))
+    for token, should_start in ((b"1", True), (b"0", False), (b"", False)):
+        marker.unlink(missing_ok=True)
+        process = subprocess.Popen(
+            [sys.executable, "-c", runner_module._WINDOWS_LAUNCHER],
+            cwd=repo,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            shell=False,
+        )
+        stdout, stderr = process.communicate(token, timeout=20)
+        assert process.returncode == (0 if should_start else 2), (stdout, stderr)
+        assert marker.exists() is should_start
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job object only")

@@ -1,7 +1,18 @@
 # Build status
 
-Version 0.1.3 · review candidate for the two remaining Codex items (PP1a and PP5a-W). This is
+Version 0.1.4 · review candidate for the two remaining Codex items (PP1a-R and PP5a-W2). This is
 not a commercial acceptance record.
+
+## What changed in 0.1.4
+
+- **PP1a-R:** the exact model response is kept in `raw_model_responses` for local audit, but assistant
+  history is rebuilt from a schema allowlist before the next request. Unknown fields, oversized tool
+  names, and oversized arguments are dropped or capped; each replay message and the whole message
+  history have explicit limits. The synthetic HTTP regression checks every message and the serialized
+  body, not only the final observation.
+- **PP5a-W2:** the Windows launcher reads one byte and continues only for `b"1"`. EOF, an empty read,
+  or any other byte exits with code 2 before pytest starts. The Windows job exercises valid, wrong, and
+  closed-stdin cases in addition to the existing job-object containment tests.
 
 ## What changed in 0.1.3
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.4 — 2026-12-05
+
+- PP1a-R: the exact model response is retained in a local audit table, but it is no longer replayed
+  verbatim. Assistant history is rebuilt from known schema fields with field, count, per-message, and
+  whole-history caps. Unknown fields and oversized tool names/arguments cannot bypass the outbound gate.
+- PP5a-W2: the Windows launcher starts pytest only after reading exactly `b"1"`; EOF, an empty read, or
+  any other byte exits non-zero without starting the target. Windows CI covers valid, wrong, and closed
+  stdin cases alongside the existing containment regressions.
+
 ## 0.1.3 — 2026-12-05
 
 - PP1a: one outbound gate now covers successful output, errors, unknown tool names, and the exhausted

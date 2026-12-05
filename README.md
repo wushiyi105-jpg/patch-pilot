@@ -6,7 +6,7 @@ Patch Pilot is a local workbench for one narrow job: take a small Python reposit
 turn the failure into a reviewable unified diff, apply that diff to a throwaway copy, and keep the
 verification log beside the patch.
 
-Version 0.1.3 is a review candidate with remote CI on the last code commit; real model quality and
+Version 0.1.4 is a review candidate with remote CI on the last code commit; real model quality and
 real-user retention are not verified. See [build status](docs/BUILD_STATUS.md) and
 [delivery record](docs/DELIVERY.md).
 

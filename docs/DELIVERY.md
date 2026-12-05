@@ -1,11 +1,11 @@
 # Delivery record
 
-This page indexes the 0.1.3 candidate for the two remaining Codex items (PP1a and PP5a-W). It separates
-what remote CI proves from what still needs a human or a real model.
+This page indexes the 0.1.4 candidate for the two remaining Codex items (PP1a-R and PP5a-W2). It
+separates what remote CI proves from what still needs a human or a real model.
 
 ## Identity
 
-- Product: Patch Pilot 0.1.3 (review candidate)
+- Product: Patch Pilot 0.1.4 (review candidate)
 - Repository: `https://github.com/wushiyi105-jpg/patch-pilot`
 - Branch: `codex/initial-build`
 - Previous tag: `v0.1.0` at `f3f0b22179491fe7f2c0fc91cc4d75c4bf6a06fe` (not moved)
@@ -14,15 +14,13 @@ what remote CI proves from what still needs a human or a real model.
 
 ## Remaining review fixes
 
-- **PP1a:** tool outputs, errors, and unknown tool names all pass one outbound gate before entering a
-  model request. The per-observation cap is 6,000 characters and the task data budget is 12,000
-  characters. If the budget cannot fit another observation, the task stops as `partial`; it does not
-  append an uncounted budget notice. `sent_lines` is committed only after the next model request is
-  actually sent, so an unread fourth-step tool result cannot support `succeeded`.
-- **PP5a-W:** Windows uses a waiting launcher. The runner assigns the launcher to the kill-on-close job
-  object, then releases it with a one-byte stdin handshake; only then does it start pytest. Containment
-  failure kills the launcher before the target starts. The Windows CI job exercises normal parent exit,
-  timeout, output cap, and containment-failure cleanup, and uploads JUnit.
+- **PP1a-R:** the raw model response is retained only in the local audit table. Replay history is rebuilt
+  from known fields with explicit caps: 12,000 characters per assistant replay, 60,000 characters of
+  whole message content, 8 evidence items, 2,000-character text fields, 8,000-character patch, and
+  bounded tool arguments. Unknown and extra fields are not replayed.
+- **PP5a-W2:** the Windows launcher reads one byte and starts pytest only for `b"1"`. EOF, an empty read,
+  or a wrong byte exits non-zero before the target starts. The Windows CI job exercises valid, wrong, and
+  closed-stdin cases, and still covers parent exit, timeout, output cap, and containment-failure cleanup.
 
 ## CI evidence
 

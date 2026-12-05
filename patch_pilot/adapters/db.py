@@ -239,6 +239,28 @@ class Store:
             )
         return self.get_task(fields["id"]) or {}
 
+    def add_raw_response(self, task_id: str, step: int, content: str, created_at: str) -> None:
+        """Keep the exact model response for local audit, never for replay."""
+        with self._connection() as connection:
+            connection.execute(
+                text(
+                    "INSERT INTO raw_model_responses(task_id, step, content, created_at) "
+                    "VALUES(:task_id, :step, :content, :created_at)"
+                ),
+                {"task_id": task_id, "step": step, "content": content, "created_at": created_at},
+            )
+
+    def list_raw_responses(self, task_id: str) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                text(
+                    "SELECT id, task_id, step, content, created_at "
+                    "FROM raw_model_responses WHERE task_id=:task_id ORDER BY step, id"
+                ),
+                {"task_id": task_id},
+            ).fetchall()
+        return [dict(row._mapping) for row in rows]
+
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         self.recover_stale_tasks(now_iso())
         with self._connection() as connection:

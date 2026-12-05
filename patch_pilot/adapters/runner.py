@@ -25,7 +25,10 @@ MAX_LOG_CHARS = 20_000
 # process it spawns) is already inside the job when it gets its first instruction.
 _WINDOWS_LAUNCHER = (
     "import subprocess, sys\n"
-    "sys.stdin.buffer.read(1)\n"
+    "token = sys.stdin.buffer.read(1)\n"
+    "if token != b'1':\n"
+    "    sys.stdin.close()\n"
+    "    raise SystemExit(2)\n"
     "sys.stdin.close()\n"
     "proc = subprocess.Popen([sys.executable, '-m', 'pytest', '-q', '-p', 'no:cacheprovider'])\n"
     "raise SystemExit(proc.wait())\n"

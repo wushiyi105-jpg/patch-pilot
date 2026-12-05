@@ -62,6 +62,11 @@ Rules:
 MAX_TOOL_OBSERVATION_CHARS = 6_000
 MAX_TASK_TOOL_CHARS = 12_000
 MAX_SEARCH_MATCHES = 40
+MAX_REPLAY_ASSISTANT_CHARS = 12_000
+MAX_HISTORY_CHARS = 60_000
+MAX_REPLAY_FIELD_CHARS = 2_000
+MAX_REPLAY_PATCH_CHARS = 8_000
+MAX_REPLAY_EVIDENCE = 8
 
 TOOL_SCHEMA = {
     "read_file": {"path": "relative path", "start": "optional 1-based line", "end": "optional line"},
@@ -233,6 +238,7 @@ class AssistantService:
                 if not self.store.reserve_call(task_id, owner, now_iso(), _future()):
                     break
                 raw = self.model.complete(config["base_url"], self._key(config), config["model"], messages)
+                self.store.add_raw_response(task_id, step + 1, raw, now_iso())
                 if pending_sent is not None:
                     self._commit_tool_observation(scope, pending_sent, pending_chars)
                     if trace:
@@ -262,7 +268,7 @@ class AssistantService:
                         unread_tool = True
                         break
                     text, entries = self._execute_tool(task["case_id"], request, scope)
-                    appended = self._append_tool_observation(messages, raw, text, entries, scope)
+                    appended = self._append_tool_observation(messages, data, text, entries, scope)
                     if appended is None:
                         # The task-wide data budget cannot fit another observation. Keep it
                         # in the trace, but never mark unsent text as model-visible.
@@ -449,7 +455,7 @@ class AssistantService:
     def _append_tool_observation(
         self,
         messages: list[dict],
-        raw: str,
+        data: dict[str, Any],
         text: str,
         entries: list[tuple[str, int, str, str]],
         scope: dict[str, Any],
@@ -466,14 +472,100 @@ class AssistantService:
             sent = {}
         if not observation:
             return None
-        messages.append({"role": "assistant", "content": raw})
+        observation_message = "TOOL_OBSERVATION\n" + observation + "\nContinue with the JSON contract."
+        history_chars = sum(len(str(item.get("content", ""))) for item in messages)
+        available = MAX_HISTORY_CHARS - history_chars - len(observation_message) - 32
+        if available < 256:
+            return None
+        replay = self._bounded_replay_content(data, min(MAX_REPLAY_ASSISTANT_CHARS, available))
+        messages.append({"role": "assistant", "content": replay})
         messages.append(
             {
                 "role": "user",
-                "content": "TOOL_OBSERVATION\n" + observation + "\nContinue with the JSON contract.",
+                "content": observation_message,
             }
         )
         return observation, sent
+
+    @staticmethod
+    def _replay_value(value: Any, limit: int) -> str:
+        return str(value)[:limit] if value is not None else ""
+
+    @classmethod
+    def _bounded_replay_content(cls, data: dict[str, Any], limit: int) -> str:
+        """Rebuild assistant history from known fields only, then apply a hard cap.
+
+        The raw response is retained separately for local audit. It is never placed
+        back into the outbound conversation, where unknown or oversized fields would
+        bypass the tool-output budget.
+        """
+        judgment = data.get("judgment") if isinstance(data.get("judgment"), dict) else {}
+        raw_evidence = judgment.get("evidence") if isinstance(judgment.get("evidence"), list) else []
+        evidence: list[dict[str, Any]] = []
+        for item in raw_evidence[:MAX_REPLAY_EVIDENCE]:
+            if not isinstance(item, dict):
+                continue
+            try:
+                line = max(1, int(item.get("line", 1)))
+            except (TypeError, ValueError):
+                line = 1
+            evidence.append(
+                {
+                    "path": cls._replay_value(item.get("path"), 200),
+                    "line": line,
+                    "quote": cls._replay_value(item.get("quote"), 300),
+                }
+            )
+        try:
+            confidence = min(1.0, max(0.0, float(judgment.get("confidence", 0))))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        severity = judgment.get("severity")
+        if severity not in {"low", "medium", "high"}:
+            severity = "low"
+
+        request = data.get("tool_request")
+        safe_request = None
+        if isinstance(request, dict):
+            name = cls._replay_value(request.get("name"), 80)
+            arguments = request.get("arguments") if isinstance(request.get("arguments"), dict) else {}
+            safe_arguments: dict[str, Any] = {}
+            if name == "read_file":
+                safe_arguments["path"] = cls._replay_value(arguments.get("path"), 200)
+                for key in ("start", "end"):
+                    if key in arguments:
+                        try:
+                            safe_arguments[key] = int(arguments[key])
+                        except (TypeError, ValueError):
+                            pass
+            elif name == "search_text":
+                safe_arguments["query"] = cls._replay_value(arguments.get("query"), 120)
+                if arguments.get("path") is not None:
+                    safe_arguments["path"] = cls._replay_value(arguments.get("path"), 200)
+            safe_request = {"name": name, "arguments": safe_arguments}
+
+        safe = {
+            "judgment": {
+                "root_cause": cls._replay_value(judgment.get("root_cause"), MAX_REPLAY_FIELD_CHARS),
+                "severity": severity,
+                "confidence": confidence,
+                "evidence": evidence,
+            },
+            "explanation": cls._replay_value(data.get("explanation"), MAX_REPLAY_FIELD_CHARS),
+            "patch": cls._replay_value(data.get("patch"), MAX_REPLAY_PATCH_CHARS),
+            "tool_request": safe_request,
+            "next_action": cls._replay_value(data.get("next_action"), 300),
+            "needs_review": bool(data.get("needs_review", False)),
+        }
+        serialized = json.dumps(safe, ensure_ascii=False, separators=(",", ":"))
+        if len(serialized) <= limit:
+            return serialized
+        # A patch is the largest optional field; drop it before clipping the rest.
+        safe["patch"] = ""
+        serialized = json.dumps(safe, ensure_ascii=False, separators=(",", ":"))
+        if len(serialized) <= limit:
+            return serialized
+        return serialized[:limit]
 
     def _commit_tool_observation(
         self,
