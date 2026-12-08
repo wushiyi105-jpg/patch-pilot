@@ -85,7 +85,7 @@ def create_app(
         model_client = FakeModelClient() if os.environ.get("PATCH_PILOT_MOCK_MODEL") == "1" else OpenAICompatibleClient()
     assistant = AssistantService(store, cases, secrets, model_client, start_workers=start_workers)
 
-    app = FastAPI(title="Patch Pilot", version="0.2.0")
+    app = FastAPI(title="Patch Pilot", version="0.2.1")
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     templates.env.filters["status_label"] = _status_label
@@ -119,7 +119,7 @@ def create_app(
 
     @app.get("/health")
     def health() -> JSONResponse:
-        return JSONResponse({"status": "ok", "cases": store.stats()["cases"], "version": "0.2.0"})
+        return JSONResponse({"status": "ok", "cases": store.stats()["cases"], "version": "0.2.1"})
 
     @app.get("/", response_class=HTMLResponse)
     def landing(request: Request):
@@ -437,3 +437,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
