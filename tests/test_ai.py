@@ -13,7 +13,7 @@ from patch_pilot.adapters.model_api import FakeModelClient, OpenAICompatibleClie
 from patch_pilot.adapters.runner import RunResult
 from patch_pilot.app.assistant import AssistantService
 from patch_pilot.app.cases import CaseService
-from patch_pilot.domain.errors import Conflict
+from patch_pilot.domain.errors import Conflict, ValidationError
 from patch_pilot.domain.rules import now_iso
 
 PATCH = """diff --git a/cart.py b/cart.py
@@ -61,6 +61,31 @@ def run_task(assistant: AssistantService, case_id: str) -> dict:
     assert task["status"] == "awaiting_confirmation"
     assistant.confirm(task["id"])
     return assistant.run_sync(task["id"])
+
+
+def test_preview_and_confirm_require_model_configuration(tmp_path: Path) -> None:
+    store = Store(tmp_path / "db.sqlite3")
+    store.init()
+    cases = CaseService(store, tmp_path, GreenRunner())
+    case = cases.create_sample("No model")
+    assistant = AssistantService(store, cases, SecretBox(tmp_path / "secret.key"), FakeModelClient(), start_workers=False)
+
+    with pytest.raises(ValidationError, match="Model access is not configured"):
+        assistant.preview(case["id"], "Goal", ["cart.py"])
+
+    box = SecretBox(tmp_path / "secret.key")
+    store.save_ai_config(
+        base_url="https://api.example.com/v1",
+        model="fake-model",
+        key_ciphertext=box.encrypt("sk-test-1234"),
+        key_last4="1234",
+        version=1,
+        now=now_iso(),
+    )
+    task = assistant.preview(case["id"], "Goal", ["cart.py"])
+    store.delete_ai_config()
+    with pytest.raises(ValidationError, match="Model access was removed after preview"):
+        assistant.confirm(task["id"])
 
 
 def test_fake_model_judges_explains_generates_and_plans(tmp_path: Path) -> None:

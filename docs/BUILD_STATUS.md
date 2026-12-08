@@ -1,5 +1,12 @@
 # Build status
 
+## Evidence release 0.2.1
+
+Test-only release from accepted cf0b10f lineage. It adds direct regression coverage for the existing
+`Model access is not configured` preview failure and `Model access was removed after preview` confirm
+failure. Model judgment, explanation and the unified diff still enter the task result and the formal
+repair record; there is no rules-only patch path. Runner, protocol, UI and apply gates are unchanged.
+
 ## Focus candidate 0.2.0
 
 Codex-owned iteration from accepted cf0b10f, retaining all closed PP fixes. Review pages and attempt downloads are implemented on codex/product-focus-20261205; final CI identity is recorded in the portfolio focus review. No local project tests or real provider keys are used. The copied workspace is still not an OS sandbox.

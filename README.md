@@ -6,7 +6,7 @@ Patch Pilot is a local workbench for one narrow job: take a small Python reposit
 turn the failure into a reviewable unified diff, apply that diff to a throwaway copy, and keep the
 verification log beside the patch.
 
-Version 0.2.0 is a review candidate with remote CI on the last code commit; real model quality and
+Version 0.2.1 is a test-only evidence release on top of the 0.2.0 review candidate. Real model quality and
 real-user retention are not verified. See [build status](docs/BUILD_STATUS.md) and
 [delivery record](docs/DELIVERY.md).
 
@@ -53,7 +53,9 @@ workbench has a real failure log on first use. The model key is optional until y
 
 Python 3.10+ is supported. The CI matrix covers 3.10 and 3.12, an empty-database Alembic migration, a
 wheel installed outside the source tree, HTTP health checks, a synthetic model reached through the
-production HTTP adapter, and a real Chromium red-to-green flow.
+production HTTP adapter, and a real Chromium red-to-green flow. A regression also asserts preview
+fails with `Model access is not configured` and confirm fails after the key is removed; no rules-only
+path is presented as a model patch.
 
 ```bash
 uv sync --locked --extra dev

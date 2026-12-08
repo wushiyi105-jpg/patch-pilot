@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "patch-pilot"
-version = "0.2.0"
+version = "0.2.1"
 description = "A local workbench for turning a small-repository test failure into a reviewed patch."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -53,3 +53,4 @@ line-length = 120
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F"]
+

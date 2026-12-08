@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 — 2026-12-09
+
+- Test-only evidence release: add a direct regression for the missing-model and removed-after-preview
+  failures; no runner, model protocol, UI, or apply gate changed.
+- The new test proves preview never invents a task without a configured model and confirm refuses a
+  configuration deleted after preview.
+
 ## 0.2.0 — focused review workflow
 
 - Add file navigation, old/new line numbers and hunk diagnostics for read-only patch review.
